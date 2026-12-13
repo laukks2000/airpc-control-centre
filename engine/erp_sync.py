@@ -62,7 +62,7 @@ import sys
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -236,6 +236,14 @@ class ErpClient:
             # SQL Account answers an empty page / missing record with HTTP 400 "No record found."
             if r is not None and r.status_code == 400 and "No record found" in r.text:
                 return {"data": []}
+            if r is not None and r.status_code == 401:  # diagnostic only: do odd characters in the key break signing?
+                parts = path.split("/", 2)
+                k = unquote(parts[2]) if len(parts) > 2 else ""
+                print(
+                    f"   (HTTP 401 on /{parts[1]}: the key has space={' ' in k}, plus={'+' in k}, "
+                    f"slash={'/' in k}, non-ascii={not k.isascii()})",
+                    flush=True,
+                )
             if r is not None and r.status_code not in RETRY_STATUS:
                 raise ErpApiError(
                     f"{method} {path} -> HTTP {r.status_code}: {r.text[:500]}"
@@ -605,7 +613,12 @@ def convert(value, t):
         d = decimal.Decimal(str(value))
         if not d.is_finite():
             raise ValueError
-        return d.quantize(decimal.Decimal("1E-10"))
+        with decimal.localcontext() as ctx:
+            ctx.prec = 38  # the default 28 cannot hold a 19-digit amount at 10 places
+            try:
+                return d.quantize(decimal.Decimal("1E-10"))
+            except decimal.InvalidOperation:
+                raise OverflowError from None  # not stored as empty: the table fails
     if t == "BOOLEAN":
         if isinstance(value, bool):
             return value
@@ -639,7 +652,8 @@ def columns_for(rows, known, meta):
 
 
 def to_arrow(rows, columns, warnings, label):
-    """rows (list of dicts) -> typed Arrow table. Values that do not fit go NULL (+ warning)."""
+    """rows (list of dicts) -> typed Arrow table. Values that do not fit go NULL (+ warning), except a number
+    too large for DECIMAL(38,10), which raises."""
     bad, rounded = {}, {}
     data = {c["name"]: [] for c in columns}
     for r in rows:
@@ -647,6 +661,8 @@ def to_arrow(rows, columns, warnings, label):
             raw = r.get(c["name"])
             try:
                 v = convert(raw, c["type"])
+            except OverflowError:
+                raise OverflowError(f"{label}.{c['name']}: a value does not fit {c['type']}") from None
             except (ValueError, decimal.InvalidOperation, TypeError):
                 v = None
                 bad[c["name"]] = bad.get(c["name"], 0) + 1
@@ -879,7 +895,7 @@ def merge(storage, cfg, spec, endpoint, deleted, key_type):
                     current_path(cfg, cspec["table"]),
                     empty_table(cspec["columns"], child_meta),
                 )
-        return 0
+        return read_parquet(storage, path, columns=[key]).num_rows
     # which chunk holds the final version of each record (only chunks whose header was saved count)
     staged_heads, latest_chunk = [], {}
     for chunk_id, files in chunks.items():
@@ -1201,19 +1217,23 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
         keys = [k for k in keys if k not in bad and k in headers and (not children or k in detail)]
         if keys:
             now = dt.datetime.now(dt.UTC)
-            stats["child_rows"] += save_chunk(
-                storage,
-                cfg,
-                spec,
-                endpoint,
-                keys,
-                headers,
-                fresh,
-                detail,
-                key_type,
-                now,
-                stats["warnings"],
-            )
+            try:
+                stats["child_rows"] += save_chunk(
+                    storage,
+                    cfg,
+                    spec,
+                    endpoint,
+                    keys,
+                    headers,
+                    fresh,
+                    detail,
+                    key_type,
+                    now,
+                    stats["warnings"],
+                )
+            except Exception:  # e.g. a number too large: queue these, or they are lost once the period moves on
+                write_retry(storage, cfg, endpoint, pending | set(keys) | bad)
+                raise
         saved += len(keys)
         still = (pending - set(keys) - set(vanished)) | bad  # a key leaves only once its header and lines are saved
         if still != pending:
