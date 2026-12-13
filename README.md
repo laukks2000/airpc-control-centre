@@ -61,6 +61,25 @@ the file (only if the file still has 90% of the table).
 uv run --extra databricks python engine/databricks_load.py --customer ninamaju
 ```
 
+### Hourly run
+
+Settings for the `hourly` block. There is no profile switch: put these values into `SETTINGS` in `engine/erp_sync.py`
+(the other settings stay as they are). Nothing in this repository schedules the run.
+
+```python
+# hourly
+"mode": "sync",
+"modules": "ALL",           # every supported table
+"date_from": "yesterday",   # documents dated yesterday and today (Malaysia time); master tables are always listed in full
+"date_to": "today",
+"recheck_days": 1,          # re-fetch lines of yesterday's and today's documents: one ERP call for each
+"backfill_null_hash": 0,    # never fetch Firebird rows in the hourly run
+"push_databricks": True,
+```
+
+salesorder, deliveryorder and salesinvoice, with their line tables, are pushed only when all three succeed in the same
+run. A run with only one of them saves to Azure and does not push it; use step 2 to load it by hand.
+
 ### Web form
 
 ```bash

@@ -1043,6 +1043,22 @@ def merge(storage, cfg, spec, endpoint, deleted, key_type):
     return merged.num_rows
 
 
+# handover p.24: published from different points in time, these three overstate outstanding orders
+PUBLISH_TOGETHER = ("salesorder", "deliveryorder", "salesinvoice")
+
+
+def publishable(ok):
+    """(tables to push, tables held back) from the tables that succeeded: the sales three go together or not at all."""
+    if all(m in ok for m in PUBLISH_TOGETHER):
+        return ok, []
+    return [m for m in ok if m not in PUBLISH_TOGETHER], [m for m in ok if m in PUBLISH_TOGETHER]
+
+
+def held_message(held):
+    return (f"WARNING: not pushed to Databricks: {held}. {', '.join(PUBLISH_TOGETHER)} are pushed only when all "
+            f"three succeed in the same run.")
+
+
 def push_tables(catalog, modules):
     """File names of the modules' header and line tables, as databricks_load.py's `only` setting wants them."""
     return ",".join(t for m in modules for t in [catalog[m]["table"], *(c["table"] for c in catalog[m]["children"].values())])
@@ -1132,6 +1148,7 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
     else:
         records = fetch_all(client, f"/{endpoint}", cfg["max_workers"], label=endpoint)
     stats["fetched"] = len(records)
+    t_listed = time.time()
     print(
         f"   {endpoint}: listed {len(records):,} records in {_fmt_secs(time.time() - t_start)}",
         flush=True,
@@ -1343,7 +1360,13 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
         f"   {endpoint}: merging into {cfg['base_path']}/{spec['table']}.parquet ...",
         flush=True,
     )
+    t_fetched = time.time()
     total = merge(storage, cfg, spec, endpoint, deleted, key_type)
+    print(
+        f"   {endpoint}: TIMING list {_fmt_secs(t_listed - t_start)}, compare {_fmt_secs(t_lines - t_listed)}, "
+        f"details {_fmt_secs(t_fetched - t_lines)}, merge {_fmt_secs(time.time() - t_fetched)}",
+        flush=True,
+    )
     if failed_total and not saved:  # an outage or a revoked key must not look like a good run
         raise ErpApiError(
             f"{endpoint}: all {len(failed_total)} line-item fetches failed, nothing new was saved "
@@ -1500,9 +1523,12 @@ def main(cfg=SETTINGS):
         client.close()
         print("\nERP connections closed.", flush=True)
     failures = [m for m in modules if m not in ok]  # failed or never started: not pushed, its file may not match the ERP
-    if cfg.get("push_databricks") and ok:
+    push, held = publishable(ok) if cfg.get("push_databricks") else ([], [])
+    if held:
+        print("\n" + held_message(held))
+    if push:  # never push an empty list: an empty `only` would load every table
         try:
-            push_databricks(cfg, storage, catalog, ok)
+            push_databricks(cfg, storage, catalog, push)
         except (Exception, SystemExit) as e:  # noqa: BLE001 - the Azure part is already saved: report (also a missing token, which exits), do not hide it
             print(f"Databricks push FAILED: {type(e).__name__}: {str(e)[:500]}")
             failures.append("databricks push")

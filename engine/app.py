@@ -20,7 +20,7 @@ ALL_MODULES = es.load_catalog()
 CATALOG = {k: v["kind"] for k, v in ALL_MODULES.items() if v["kind"] != "report"}
 JOBS = {"erp_sync": es, "databricks": dl}
 NAME = re.compile(r"\w+")  # catalog/schema go into SQL text: letters, digits, underscore only
-DATE = re.compile(r"(\d{4}-\d{2}-\d{2}|yesterday|auto)?")
+DATE = re.compile(r"(\d{4}-\d{2}-\d{2}|today|yesterday|auto)?")
 RUN = {"procs": [], "stop": threading.Event(), "log": [], "done": threading.Event(), "code": None}  # one run at a time
 RUN["done"].set()
 LIMITS = {"max_workers": (1, 10), "delete_guard_pct": (1, 100)}  # guard 0 = no guard
@@ -64,7 +64,7 @@ def clean(job, raw):
         else:
             v = str(v).strip()
         if k in ("date_from", "date_to", "history_start") and not DATE.fullmatch(v):
-            raise ValueError(f"{k}: use YYYY-MM-DD, yesterday or blank")
+            raise ValueError(f"{k}: use YYYY-MM-DD, today, yesterday or blank")
         cfg[k] = v
     if job == "erp_sync":
         if cfg["mode"] not in ("check", "sync"):
@@ -199,12 +199,15 @@ def parallel(cfg):
         t.join()
     ok = [m for m in names if codes.get(m) == 0]
     failed = [m for m in names if m not in ok]
-    if cfg["push_databricks"] and ok:
-        dcfg = {**{k: cfg[k] for k in ("catalog", "schema", "host")}, "only": es.push_tables(ALL_MODULES, ok),
+    push, held = es.publishable(ok) if cfg["push_databricks"] else ([], [])
+    if held:
+        RUN["log"].append("\n" + es.held_message(held) + "\n")
+    if push:
+        dcfg = {**{k: cfg[k] for k in ("catalog", "schema", "host")}, "only": es.push_tables(ALL_MODULES, push),
                 "source": f"abfss://{cfg['container']}@{cfg['storage_account']}.dfs.core.windows.net/{cfg['base_path']}"}
         p = spawn("databricks", dcfg)
         if not p:
-            RUN["log"].append(f"\nWARNING: not pushed to Databricks: {ok}. Use the Azure to Databricks task.\n")
+            RUN["log"].append(f"\nWARNING: not pushed to Databricks: {push}. Use the Azure to Databricks task.\n")
         else:
             RUN["log"].append("\nPushing to Databricks ...\n")
             if pump(p) != 0:
