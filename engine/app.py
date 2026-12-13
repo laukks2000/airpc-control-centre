@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -113,18 +114,20 @@ def add_log(*entries):
 
 def spawn(job, cfg):
     """Start one job as its own process; None if a stop was asked."""
-    # Stop = SIGINT. The job's own `finally` blocks run (erp_sync releases its Azure lock), then we leave at once:
+    # Stop = SIGINT (Ctrl+Break on Windows). The job's own `finally` blocks run (erp_sync releases its Azure lock), then we leave at once:
     # without os._exit Python waits for the busy worker threads and Stop would look dead for minutes.
     code = (f"import os,signal,sys,json,{JOBS[job].__name__} as m\n"
             "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a launcher in the background hands us SIGINT ignored
+            "hasattr(signal, 'SIGBREAK') and signal.signal(signal.SIGBREAK, signal.default_int_handler)\n"  # Windows Stop
             "try: m.main({**m.SETTINGS, **json.loads(sys.argv[1])})\n"
             "except KeyboardInterrupt: print('\\nStopped.', flush=True); os._exit(130)")
     with PROCS:
         if RUN["stop"].is_set():
             return None
         p = subprocess.Popen(
-            [sys.executable, "-u", "-c", code, json.dumps(cfg)],
-            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            [sys.executable, "-u", "-X", "utf8", "-c", code, json.dumps(cfg)],  # utf8: Windows would use cp1252
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),  # Windows: Ctrl+Break reaches this job only
         )
         p.job, p.cfg = job, cfg
         RUN["procs"].append(p)
@@ -136,7 +139,10 @@ def interrupt(p):
     if p.poll() is not None or getattr(p, "interrupted", False):
         return
     p.interrupted = True
-    p.send_signal(signal.SIGINT)  # not kill: lets erp_sync release its Azure lock
+    try:  # not kill: lets erp_sync release its Azure lock
+        p.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGINT))  # Windows cannot send SIGINT to a child
+    except OSError:  # Windows without a console
+        p.terminate()
     t = threading.Timer(STOP_GRACE, lambda: p.poll() is None and p.kill())
     t.daemon = True  # a normal thread would keep the app alive up to 20 s after Quit
     t.start()  # stuck in a network call: kill it, and pump() then removes its lock
@@ -173,7 +179,7 @@ def pump(p, label="", on_full=None):
         if on_full and line.startswith("STOPPED:"):  # erp_sync: the ERP has no connection left
             on_full(p)
     code = p.wait()
-    if code == -signal.SIGKILL:
+    if code == -getattr(signal, "SIGKILL", 9):
         add_log(label + f"WARNING: did not stop within {STOP_GRACE} s and was forced to quit.\n")
     if RUN["stop"].is_set() or code < 0:  # stopped or killed; done before the page says "Stopped"
         clear_locks(p.job, p.cfg, p.pid)
@@ -195,9 +201,18 @@ def parallel(cfg):
                 m = todo.pop(0)
             except IndexError:
                 return
-            codes[m] = pump(spawn("erp_sync", {**cfg, "modules": m, "push_databricks": False}), f"[{m}] ", erp_full)
-            if codes[m] in (130, -signal.SIGINT):
-                RUN["stop"].set()  # Stop or Ctrl+C reached the job: start nothing more
+            p = None
+            try:
+                p = spawn("erp_sync", {**cfg, "modules": m, "push_databricks": False})
+                codes[m] = pump(p, f"[{m}] ", erp_full)
+                if codes[m] in (130, -signal.SIGINT):
+                    RUN["stop"].set()  # Stop or Ctrl+C reached the job: start nothing more
+            except Exception:  # noqa: BLE001 - log it and go on with the next table
+                add_log(f"[{m}] ERROR:\n{traceback.format_exc()}")
+                if p and p.poll() is None:  # nobody reads it any more: it would hang, holding ERP connections
+                    p.kill()
+                    p.wait()
+                    clear_locks(p.job, p.cfg, p.pid)
 
     threads = [threading.Thread(target=task, daemon=True) for _ in range(cfg["tasks"])]
     for t in threads:
@@ -499,6 +514,7 @@ if __name__ == "__main__":
     try:
         ThreadingHTTPServer(("127.0.0.1", 8765), H).serve_forever()
     except KeyboardInterrupt:
-        RUN["stop"].set()  # the jobs got the Ctrl+C too: start no more, and let them release their locks
+        # Mac: the jobs got the Ctrl+C too, so only start no more. Windows: their own process group did not get it.
+        stop() if sys.platform == "win32" else RUN["stop"].set()
         RUN["done"].wait(30)
     
