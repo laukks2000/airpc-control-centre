@@ -17,8 +17,8 @@ Columns the table does not have (e.g. `changed`) are ignored. Undo: DESCRIBE HIS
 Only the top-level erp_raw/*.parquet files are read: _backup/, _staging/ and firebird/ are skipped.
 
 Run it on Databricks compute (the SQL warehouse cannot run PySpark):
-  * notebook or job: upload this file, customer.py, erp_catalog.json and the customer's customer.json together, then
-    call load(spark)
+  * notebook or job: upload this file, erp_sync.py, customer.py, erp_catalog.json and the customer's customer.json
+    together, then call load(spark)
   * from your Mac with Databricks Connect (serverless):
     `uv run --extra databricks python engine/databricks_load.py --customer ninamaju`. The token is read from the
     macOS Keychain (service "databricks", name "token"), like the ERP keys in erp_sync.py. Store it once, typing it
@@ -103,19 +103,86 @@ def running_now(spark, source, want=()):
 
     try:
         rows = spark.read.format("binaryFile").load(source + "/_staging/*/RUNNING").select("path", "content").collect()
-    except AnalysisException:  # nothing matches: no _staging folder, or no run in progress
+    except AnalysisException as e:  # nothing matches: no _staging folder, or no run in progress
+        if "PATH_NOT_FOUND" not in str(e) and "Path does not exist" not in str(e):
+            raise  # cannot tell whether someone is writing: fail closed
         return []
     return fresh_locks([(r.path, r.content) for r in rows], want)
 
 
-def load(spark, cfg=SETTINGS, check_locks=True):
+class NotebookStorage:
+    """The file calls the locks need, through dbutils: a notebook signs in with your Databricks identity, not `az login`."""
+
+    # shortcut: never run on Databricks compute; try it on a test folder before relying on it. A stale lock cannot
+    # be replaced only-if-unchanged here, so it has to be deleted by hand
+    def __init__(self, spark, root):
+        from pyspark.dbutils import DBUtils
+
+        self.fs, self.root = DBUtils(spark).fs, root
+
+    def _p(self, path):
+        return f"{self.root}/{path}"
+
+    def create(self, path, data):
+        try:
+            self.fs.put(self._p(path), data.decode(), False)  # fails if the file exists
+        except Exception as e:
+            if "FileAlreadyExists" not in str(e):
+                raise
+            return False
+        return True
+
+    def exists(self, path):
+        try:
+            self.fs.ls(self._p(path))
+        except Exception as e:
+            if "FileNotFoundException" not in str(e):
+                raise  # cannot tell: fail closed
+            return False
+        return True
+
+    def read(self, path):
+        return self.fs.head(self._p(path)).encode()
+
+    def read_etag(self, path):
+        return self.read(path), None
+
+    def replace(self, path, data, etag):
+        return False
+
+    def write(self, path, data):
+        self.fs.put(self._p(path), data.decode(), True)
+
+    def delete(self, path):
+        self.fs.rm(self._p(path))
+
+
+def load(spark, cfg=SETTINGS, storage=None):
+    """Merge the files into the tables. A notebook calls load(spark), which takes the same per-table locks as main();
+    main() passes its `storage` after locking the tables itself."""
+    if storage is not None:
+        return merge_files(spark, cfg, storage)
+    import erp_sync as es  # upload erp_sync.py next to this file
+
+    want = {t.strip() for t in cfg["only"].split(",") if t.strip()}
+    busy = running_now(spark, cfg["source"], want)
+    if busy:
+        raise RuntimeError(f"These tables are locked by a sync or another push: {busy}. Wait for it, or delete the RUNNING file if it crashed.")
+    es_cfg, endpoints = lock_targets(cfg, es.load_catalog())
+    storage = NotebookStorage(spark, f"abfss://{es_cfg['container']}@{es_cfg['storage_account']}.dfs.core.windows.net")
+    locks = es.take_locks(storage, es_cfg, endpoints)
+    try:
+        return merge_files(spark, cfg, storage)
+    finally:
+        for p in locks:
+            es.release_lock(storage, p)
+
+
+def merge_files(spark, cfg, storage):
     here = os.path.dirname(os.path.abspath(globals().get("__file__", "x")))  # no __file__ in a notebook: use its folder
     with open(os.path.join(here, "erp_catalog.json")) as f:
         header_key = {m["table"]: m["key"] for m in json.load(f).values()}
     want = {t.strip() for t in cfg["only"].split(",") if t.strip()}
-    busy = running_now(spark, cfg["source"], want) if check_locks else []  # main() has locked its own tables already
-    if busy:
-        raise RuntimeError(f"These tables are locked by a sync or another push: {busy}. Wait for it, or delete the RUNNING file if it crashed.")
     # binaryFile only lists the files here; "*.parquet" does not descend into _backup/ or firebird/
     files = spark.read.format("binaryFile").load(cfg["source"] + "/*.parquet").select("path").collect()
     failed, done = [], 0
@@ -161,7 +228,7 @@ def main(cfg=SETTINGS):
     storage = es.azure_storage(es_cfg)
     locks = es.take_locks(storage, es_cfg, endpoints)  # refuses if a sync or another push holds one of these tables
     try:
-        load(DatabricksSession.builder.remote(host=f"https://{cfg['host']}", token=token, serverless=True).getOrCreate(), cfg, check_locks=False)
+        load(DatabricksSession.builder.remote(host=f"https://{cfg['host']}", token=token, serverless=True).getOrCreate(), cfg, storage)
     finally:
         for p in locks:
             es.release_lock(storage, p)

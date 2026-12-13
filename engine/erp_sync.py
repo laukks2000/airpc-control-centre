@@ -497,6 +497,35 @@ class AdlsStorage:
     def read(self, path):
         return self.fs.get_file_client(path).download_file().readall()
 
+    def read_etag(self, path):
+        download = self.fs.get_file_client(path).download_file()
+        return download.readall(), download.properties.etag
+
+    def create(self, path, data):
+        """Write only if nothing is there. False = it exists."""
+        from azure.core import MatchConditions
+
+        return self._write_if(path, data, match_condition=MatchConditions.IfMissing)
+
+    def replace(self, path, data, etag):
+        """Write only if the file is still the one that had `etag`."""
+        from azure.core import MatchConditions
+
+        return self._write_if(path, data, etag=etag, match_condition=MatchConditions.IfNotModified)
+
+    def _write_if(self, path, data, **condition):
+        """Upload beside, then rename under a condition Azure checks in the same step (If-None-Match / If-Match)."""
+        from azure.core.exceptions import ResourceExistsError, ResourceModifiedError, ResourceNotFoundError
+
+        f = self.fs.get_file_client(f"{path}.tmp-{uuid.uuid4().hex[:8]}")
+        f.upload_data(data, overwrite=True)
+        try:
+            f.rename_file(f"{self.fs.file_system_name}/{path}", **condition)
+        except (ResourceExistsError, ResourceModifiedError, ResourceNotFoundError):
+            f.delete_file()
+            return False
+        return True
+
     def exists(self, path):
         return self.fs.get_file_client(path).exists()
 
@@ -543,6 +572,25 @@ class LocalStorage:
     def read(self, path):
         with open(self._p(path), "rb") as f:
             return f.read()
+
+    def read_etag(self, path):
+        data = self.read(path)
+        return data, hashlib.sha256(data).hexdigest()
+
+    def create(self, path, data):
+        os.makedirs(os.path.dirname(self._p(path)), exist_ok=True)
+        try:
+            open(self._p(path), "xb").close()  # claims the name; only one caller can
+        except FileExistsError:
+            return False
+        self.write(path, data)
+        return True
+
+    def replace(self, path, data, etag):  # not atomic, unlike Azure's: tests only
+        if not self.exists(path) or self.read_etag(path)[1] != etag:
+            return False
+        self.write(path, data)
+        return True
 
     def exists(self, path):
         return os.path.exists(self._p(path))
@@ -736,36 +784,55 @@ def staged_chunks(storage, cfg, endpoint):
 
 
 LOCK_MAX_AGE = dt.timedelta(hours=24)
+RUN_ID = uuid.uuid4().hex  # one per process: only the run that wrote a lock renews or releases it
+
+
+def lock_body():
+    return json.dumps(
+        {"run_id": RUN_ID, "host": socket.gethostname(), "pid": os.getpid(),
+         "since": dt.datetime.now(dt.UTC).isoformat()}
+    ).encode()
+
+
+def lock_owner(data):
+    try:
+        return json.loads(data).get("run_id")
+    except (ValueError, AttributeError):
+        return None
 
 
 def take_lock(storage, cfg, endpoint):
     """Refuse to start if another run is working on this table (it would undo this run's chunks)."""
-    # shortcut: check-then-write, two runs starting in the same second both pass; fine for people, not for a scheduler
     path = f"{staging_prefix(cfg, endpoint)}/RUNNING"
-    if storage.exists(path):
-        info = json.loads(storage.read(path))
+    if storage.create(path, lock_body()):  # one step: of two runs starting together, one gets False
+        return path
+    data, etag = storage.read_etag(path)
+    try:
+        info = json.loads(data)
         age = dt.datetime.now(dt.UTC) - dt.datetime.fromisoformat(info["since"])
-        if age < LOCK_MAX_AGE:
-            raise ErpApiError(
-                f"{endpoint}: another run on {info['host']} (last active {info['since'][:19]} UTC) is "
-                f"still working on this table. Wait for it, or if it crashed, delete {path} in Azure."
-            )
-        print(
-            f"   {endpoint}: removing a stale lock from {info['host']} ({age} old)",
-            flush=True,
+        host, since = info["host"], info["since"]
+    except (ValueError, KeyError, TypeError):
+        raise ErpApiError(
+            f"{endpoint}: the lock {path} cannot be read, so it counts as held. Delete it in Azure if no run is going."
+        ) from None
+    if age < LOCK_MAX_AGE:
+        raise ErpApiError(
+            f"{endpoint}: another run on {host} (last active {since[:19]} UTC) is "
+            f"still working on this table. Wait for it, or if it crashed, delete {path} in Azure."
         )
-    write_lock(storage, path)
+    print(f"   {endpoint}: replacing a stale lock from {host} ({age} old)", flush=True)
+    if not storage.replace(path, lock_body(), etag):  # only if nobody touched it since we read it
+        raise ErpApiError(f"{endpoint}: could not replace the stale lock {path}; delete it in Azure and run again.")
     return path
 
 
 def write_lock(storage, path):
-    """Also renews a lock: `since` is the last sign of life, so a run longer than 24 h is not taken for a dead one."""
-    storage.write(
-        path,
-        json.dumps(
-            {"host": socket.gethostname(), "pid": os.getpid(), "since": dt.datetime.now(dt.UTC).isoformat()}
-        ).encode(),
-    )
+    """Renew our own lock: `since` is the last sign of life, so a run longer than 24 h is not taken for a dead one."""
+    if not storage.exists(path) and storage.create(path, lock_body()):
+        return
+    data, etag = storage.read_etag(path)
+    if lock_owner(data) != RUN_ID or not storage.replace(path, lock_body(), etag):
+        raise ErpApiError(f"{path}: this run no longer owns the lock, so it stops: one writer per table.")
 
 
 def take_locks(storage, cfg, endpoints):
@@ -782,7 +849,7 @@ def take_locks(storage, cfg, endpoints):
 
 
 def release_lock(storage, path):
-    if storage.exists(path):  # merge already removed it when the run finished
+    if storage.exists(path) and lock_owner(storage.read(path)) == RUN_ID:  # never another run's
         storage.delete(path)
 
 
@@ -965,7 +1032,10 @@ def merge(storage, cfg, spec, endpoint, deleted, key_type):
         else schema.empty_table()
     )
     write_parquet(storage, cur_path, merged.sort_by([(key, "ascending")]))
-    storage.delete_folder(staging_prefix(cfg, endpoint))
+    prefix = staging_prefix(cfg, endpoint)  # the chunk folders only: RUNNING stays until the lock is released
+    inside = [p[len(prefix) + 1 :] for p in storage.list(prefix)]
+    for folder in sorted({p.split("/")[0] for p in inside if "/" in p}):
+        storage.delete_folder(f"{prefix}/{folder}")
     return merged.num_rows
 
 
