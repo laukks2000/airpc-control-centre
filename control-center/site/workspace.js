@@ -73,7 +73,7 @@
   }
   function dateText(v,options) {
     if(!v || Number.isNaN(Date.parse(v))) return '—';
-    return new Intl.DateTimeFormat(session.lang === 'zh'?'zh-CN':'en-MY',options).format(new Date(v));
+    return new Intl.DateTimeFormat(session.lang === 'zh'?'zh-CN':'en-GB',options).format(new Date(v));
   }
   function overview(ctx) {
     const op=ctx.identity.role==='operator'; const selected=ctx.customerId;
@@ -101,7 +101,7 @@
     const activity=el('div',{class:'activity-list'});
     for(const r of runs.slice(0,4)){
       const p=pipelines.find(x=>x.id===r.pipelineId);
-      activity.append(el('div',{class:'activity-row'},el('div',{},el('strong',{},p?.name||t('Pipeline','数据管道')),el('small',{class:'muted'},dateText(r.requestedAt,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}))),el('span',{class:'badge '+(Object.hasOwn(statusWords,r.status)?r.status:'')},t(...(Object.hasOwn(statusWords,r.status)?statusWords[r.status]:[r.status,r.status])))));
+      activity.append(el('div',{class:'activity-row'},el('div',{},el('strong',{},p?.name||t('Pipeline','数据管道')),el('small',{class:'muted'},dateText(r.requestedAt,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Kuala_Lumpur'}))),el('span',{class:'badge '+(Object.hasOwn(statusWords,r.status)?r.status:'')},t(...(Object.hasOwn(statusWords,r.status)?statusWords[r.status]:[r.status,r.status])))));
     }
     if(!runs.length) activity.append(el('p',{class:'empty'},t('No runs recorded in this workspace.','此工作区尚无运行记录。')));
     act.append(activity);body.append(el('div',{class:'overview-grid'},chart,act));

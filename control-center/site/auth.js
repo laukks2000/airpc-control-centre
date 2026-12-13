@@ -63,11 +63,11 @@
     document.title = copy.access + ' · AIRPC';
     shell.querySelectorAll('[data-copy]').forEach(node => { node.textContent = copy[node.dataset.copy]; });
     byId('access').setAttribute('aria-label', copy.access);
-    byId('language').textContent = language === 'en' ? '简体中文' : 'English';
+    byId('language').textContent = language === 'en' ? '中文' : 'English';
     byId('language').lang = language === 'en' ? 'zh-Hans' : 'en';
     byId('language').setAttribute('aria-label', copy.languageSwitch);
-    byId('theme').textContent = theme === 'dark' ? copy.light : copy.dark;
-    byId('theme').setAttribute('aria-label', byId('theme').textContent);
+    byId('theme').title = theme === 'dark' ? copy.light : copy.dark;
+    byId('theme').setAttribute('aria-label', byId('theme').title);
     byId('submit-text').textContent = phase === 'signing' ? copy.signing : copy.signin;
     byId('submit').disabled = Boolean(phase);
     byId('message').classList.toggle('error', error);

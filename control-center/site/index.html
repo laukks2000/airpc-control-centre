@@ -5,78 +5,6 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Portal access · AIRPC</title>
-  <style>
-    :root {
-      color-scheme: light;
-      --bg: #f3f5f2; --card: #fff; --ink: #152923; --muted: #52665e;
-      --border: #cedbd2; --action: #176249; --action-text: #fff;
-      --soft: #eff5f0; --error: #8c2e23;
-      --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
-      font: 100%/1.5 Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
-      background: var(--bg); color: var(--ink);
-    }
-    :root[data-theme="dark"] {
-      color-scheme: dark;
-      --bg: #101c19; --card: #172722; --ink: #e5f2e8; --muted: #b0c6ba;
-      --border: #486557; --action: #a8e9bc; --action-text: #143325;
-      --soft: #203b2f; --error: #ffb9a3;
-    }
-    * { box-sizing: border-box; }
-    [hidden] { display: none !important; }
-    body, h1, h2, p, dl, dd { margin: 0; }
-    body { min-width: 0; }
-    #login-shell button, #login-shell input { font: inherit; color: inherit; }
-    #login-shell button { cursor: pointer; touch-action: manipulation; }
-    #login-shell button:disabled { cursor: wait; opacity: .6; }
-    #login-shell :focus-visible { outline: 3px solid #d98521; outline-offset: 3px; }
-    #login-shell.wrap { width: min(1150px, calc(100% - 64px)); margin-inline: auto; }
-    #login-shell header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0; }
-    #login-shell .brand, #login-shell .tools, #login-shell .mark { display: flex; align-items: center; }
-    #login-shell .brand { gap: 10px; font-size: 1.5rem; font-weight: 800; letter-spacing: -.06em; }
-    #login-shell .brand small { border-inline-start: 1px solid var(--border); padding-inline-start: 14px; margin-inline-start: 2px; font-size: .8rem; font-weight: 500; letter-spacing: 0; color: var(--muted); }
-    #login-shell .mark { align-items: flex-end; gap: 3px; transform: skew(-15deg); }
-    #login-shell .mark i { width: 6px; background: currentColor; border-radius: 1.5px; height: 14px; }
-    #login-shell .mark i:nth-child(2) { height: 22px; }
-    #login-shell .mark i:nth-child(3) { height: 30px; }
-    #login-shell .tools { gap: 6px; }
-    #login-shell .tools button { min-height: 42px; border: 1px solid var(--border); border-radius: 7px; padding: 6px 12px; background: var(--card); font-size: .82rem; font-weight: 600; }
-    #login-shell main { display: grid; grid-template-columns: 1.05fr 1fr; min-height: 555px; margin: clamp(16px, 5vh, 60px) 0 24px; border: 1px solid var(--border); border-radius: 20px; background: var(--card); box-shadow: 0 14px 45px #1439250a; overflow: hidden; }
-    #login-shell .signal { position: relative; isolation: isolate; overflow: hidden; padding: clamp(30px, 4.4vw, 66px); background: radial-gradient(ellipse at 95% 0%, #245541, transparent 65%), #12372f; color: #f0f7eb; }
-    #login-shell .signal::after { position: absolute; z-index: -1; content: ""; width: 55%; height: 42%; right: -8%; bottom: -6%; transform: skew(-22deg); border-inline: 20px solid #86bd9c23; background: linear-gradient(to right, transparent 32%, #86bd9c23 32% 43%, transparent 43%); }
-    #login-shell .org, #login-shell .section-label { font: 650 .75rem/1.5 var(--mono); letter-spacing: .07em; text-transform: uppercase; }
-    #login-shell .org { display: flex; align-items: center; gap: 10px; color: #c9e5d1; }
-    #login-shell .org::before { content: ""; width: 22px; height: 2px; background: #bdf1c9; }
-    #login-shell h1 { font-size: clamp(2.9rem, 5.1vw, 5rem); line-height: 1.04; letter-spacing: -.06em; font-weight: 580; margin-top: 28px; }
-    #login-shell h1 span { display: block; }
-    #login-shell h1 span + span { color: #bdf1c9; }
-    #login-shell .content { align-self: center; width: 100%; min-width: 0; padding: clamp(28px, 4.4vw, 64px); }
-    #login-shell .section-label { color: var(--action); margin-bottom: 12px; }
-    #login-shell h2 { font-size: clamp(1.7rem, 3.3vw, 2.5rem); line-height: 1.12; letter-spacing: -.045em; font-weight: 700; }
-    #login-shell form { margin-top: 24px; }
-    #login-shell label { display: block; margin-bottom: 6px; font-weight: 650; font-size: .89rem; }
-    #login-shell input { display: block; width: 100%; min-height: 46px; margin-bottom: 18px; border: 1px solid var(--border); border-radius: 7px; padding: 10px 12px; background: var(--card); }
-    #login-shell .action { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; min-height: 46px; border: 0; border-radius: 7px; background: var(--action); color: var(--action-text); padding: 10px 16px; font-weight: 650; }
-    #login-shell .action:hover:enabled { filter: brightness(.94); }
-
-
-
-    #login-shell .message { color: var(--muted); font-size: .9rem; }
-    #login-shell .message:not(:empty) { margin-top: 15px; }
-    #login-shell .message.error { color: var(--error); }
-    @media (max-width: 700px) {
-      #login-shell.wrap { width: min(530px, calc(100% - 28px)); }
-      #login-shell .brand small { display: none; }
-      #login-shell main { grid-template-columns: 1fr; min-height: auto; margin-top: 6px; }
-      #login-shell .signal { padding: 20px 24px 24px; }
-      #login-shell h1 { font-size: clamp(1.65rem, 6.5vw, 2.5rem); margin-top: 10px; }
-      #login-shell h1 span { display: inline; }
-      #login-shell .content { padding: 26px 24px 30px; }
-    }
-    @media (max-width: 360px) {
-      #login-shell .tools button { padding: 5px 8px; }
-      #login-shell .content { padding: 22px 16px; }
-    }
-  </style>
   <link rel="stylesheet" href="workspace.css">
   <link rel="stylesheet" href="erp.css">
   <script defer src="data.js"></script>
@@ -90,10 +18,10 @@
 <body>
   <div class="wrap" id="login-shell">
     <header>
-      <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>AIRPC <small data-copy="portal">Operations portal</small></div>
+      <div class="brand"><span class="ws-mark" aria-hidden="true"><i></i><i></i><i></i></span>AIRPC <small data-copy="portal">Operations portal</small></div>
       <div class="tools">
-        <button id="language" type="button" lang="zh-Hans" aria-label="Switch to Simplified Chinese">简体中文</button>
-        <button id="theme" type="button" aria-label="Switch to dark mode">Dark mode</button>
+        <button id="language" class="btn" type="button" lang="zh-Hans" aria-label="Switch to Simplified Chinese">中文</button>
+        <button id="theme" class="btn" type="button" aria-label="Dark mode" title="Dark mode"><svg class="to-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 15A8 8 0 0 1 9 4a9 9 0 1 0 11 11z"/></svg><svg class="to-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1v2 M12 21v2 M1 12h2 M21 12h2 M4 4l2 2 M18 18l2 2 M4 20l2-2 M18 6l2-2"/><path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0"/></svg></button>
       </div>
     </header>
     <main id="main">
@@ -110,7 +38,7 @@
             <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="128" required>
             <label for="password" data-copy="password">Password</label>
             <input id="password" name="password" type="password" autocomplete="current-password" maxlength="128" required>
-            <button id="submit" class="action" type="submit" disabled><span id="submit-text">Sign in</span><span aria-hidden="true">→</span></button>
+            <button id="submit" class="btn primary" type="submit" disabled><span id="submit-text">Sign in</span></button>
           </form>
         </div>
         <p id="message" class="message" role="status" aria-live="polite" aria-atomic="true"></p>

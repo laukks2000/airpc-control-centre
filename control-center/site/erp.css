@@ -1,21 +1,21 @@
 .ws-dialog.erp-dialog { width:min(760px,calc(100vw - 24px)); }
-.erp-dialog .erp-form, .erp-dialog .erp-fields, .erp-dialog .erp-section { display:grid; gap:13px; min-width:0; }
-.erp-dialog .erp-fields { margin:0; padding:0; border:0; gap:22px; }
+.erp-dialog .erp-form, .erp-dialog .erp-fields, .erp-dialog .erp-section { display:grid; gap:12px; min-width:0; }
+.erp-dialog .erp-fields { margin:0; padding:0; border:0; gap:20px; }
 .erp-dialog .erp-section + .erp-section, .erp-dialog .erp-advanced, .erp-dialog .erp-log-section { border-top:1px solid var(--ws-line); padding-top:16px; }
 .erp-dialog .erp-log-section { margin-top:20px; }
-.erp-dialog .erp-pipeline-history { margin-top:18px; }
+.erp-dialog .erp-pipeline-history { margin-top:16px; }
 .erp-dialog :is(h3,h4) { margin:0; }
-.erp-dialog h3 { font-size:1.05rem; }
-.erp-dialog h4 { font-size:.91rem; margin-top:5px; }
+.erp-dialog h3 { font-size:15px; font-weight:600; }
+.erp-dialog h4 { font-size:13px; font-weight:600; margin-top:4px; }
 .erp-dialog .erp-grid { display:grid; gap:12px 16px; grid-template-columns:repeat(2,minmax(0,1fr)); }
 .erp-dialog .erp-bar, .erp-dialog .erp-buttons { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 .erp-dialog .erp-bar > .field { flex:1 1 180px; }
-.erp-dialog .erp-checklist { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border:1px solid var(--ws-line); border-radius:7px; max-height:200px; overflow:auto; padding:5px 10px; gap:0 9px; }
-.erp-dialog .erp-check { display:flex; align-items:center; gap:8px; min-height:36px; overflow-wrap:anywhere; font-size:.88rem; }
+.erp-dialog .erp-checklist { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border:1px solid var(--ws-line); border-radius:var(--r); max-height:200px; overflow:auto; padding:5px 10px; gap:0 9px; }
+.erp-dialog .erp-check { display:flex; align-items:center; gap:8px; min-height:36px; overflow-wrap:anywhere;  }
 .erp-dialog .erp-check input[type=checkbox] { flex:none; width:1rem; height:1rem; min-height:0; margin:0; accent-color:var(--ws-accent); }
 .erp-dialog .erp-empty { padding:12px 0; color:var(--ws-muted); grid-column:1/-1; }
 .erp-dialog .erp-catalog, .erp-dialog .erp-advanced { color:var(--ws-text); }
-.erp-dialog details summary { width:fit-content; cursor:pointer; font-weight:650; }
+.erp-dialog details summary { width:fit-content; cursor:pointer; font-weight:600; }
 .erp-dialog details[open] > :not(summary) { margin-top:12px; }
-.erp-dialog .erp-log { height:140px; overflow:auto; resize:vertical; min-height:90px; padding:12px; border-radius:6px; border:1px solid var(--ws-line); background:var(--ws-paper-tint); color:var(--ws-text); font: .8rem/1.5 var(--ws-mono); white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
+.erp-dialog .erp-log { height:140px; overflow:auto; resize:vertical; min-height:90px; padding:12px; border-radius:var(--r); border:1px solid var(--ws-line); background:var(--ws-paper-tint); color:var(--ws-text); font: 12px/1.5 var(--ws-mono); white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
 @media (max-width:600px){ .erp-dialog .erp-grid,.erp-dialog .erp-checklist {grid-template-columns:1fr;} }

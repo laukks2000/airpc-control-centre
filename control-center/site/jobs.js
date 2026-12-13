@@ -273,6 +273,11 @@
       body.append(actions);
     });
   }
+  function counter() {
+    const node = el('span', 'muted');
+    node.setAttribute('role', 'status');
+    return node;
+  }
   function pipelines(ctx) {
     const t = ctx.t;
     const hasCustomer = ctx.data.customers.some(c => !ctx.customerId || same(c.id, ctx.customerId));
@@ -289,11 +294,13 @@
     const filters = el('div', 'toolbar', field(t('Search', '搜索'), query));
     const approval = select([['', t('All approvals', '全部权限')], ['yes', t('Staff approved', '员工可运行')], ['no', t('Unapproved', '未获批准')]], ctx.view.approval);
     if (operator(ctx)) filters.append(field(t('Staff access', '员工权限'), approval));
-    const results = el('div');
+    const results = el('div'), count = counter();
+    filters.append(count);
     function paint() {
       const term = query.value.toLocaleLowerCase().trim();
       const rows = catalogue.filter(p => (!operator(ctx) || !approval.value || p.approved === (approval.value === 'yes'))
         && [p.name, p.description, customerName(ctx, p.customerId)].join(' ').toLocaleLowerCase().includes(term));
+      count.textContent = t(rows.length === 1 ? '1 pipeline' : rows.length + ' pipelines', rows.length + ' 条管道');
       if (!rows.length) {
         let text = t('No pipelines match these filters.', '没有符合筛选条件的管道。');
         if (!catalogue.length) text = operator(ctx) ? t('No pipelines in this workspace yet.', '此工作区尚无管道。')
@@ -356,11 +363,13 @@
     const search = input('search', ctx.view.search);
     search.placeholder = t('Run ID or requester', '运行编号或请求人');
     const filters = el('div', 'toolbar', field(t('Search', '搜索'), search), field(t('Pipeline', '管道'), pipeSelect), field(t('Status', '状态'), statusSelect));
-    const results = el('div');
+    const results = el('div'), count = counter();
+    filters.append(count);
     function paint() {
       const term = search.value.trim().toLocaleLowerCase();
       const rows = items.filter(r => (!pipeSelect.value || same(r.pipelineId, pipeSelect.value)) && (!statusSelect.value || r.status === statusSelect.value)
         && [r.id, r.actor].join(' ').toLocaleLowerCase().includes(term));
+      count.textContent = t(rows.length === 1 ? '1 run' : rows.length + ' runs', rows.length + ' 条记录');
       if (!rows.length) {
         results.replaceChildren(el('div', 'empty', items.length ? t('No runs match these filters.', '没有符合筛选条件的记录。')
           : t('No runs have been recorded in this workspace.', '此工作区尚无运行记录。'))); return;

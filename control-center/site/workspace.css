@@ -1,10 +1,12 @@
-/* Workspace tokens are local so the public sign-in page can retain its own styles. */
-#airpc-app, .ws-dialog {
-  --ws-canvas: #f6f7f2;
+/* One design system for sign-in, workspace and dialogs, following Apple's Human Interface Guidelines:
+   system type, a 4px grid, one control height, two radii, forest green as the only accent. */
+:root {
+  color-scheme: light;
+  --ws-canvas: #f6f7f4;
   --ws-paper: #fff;
-  --ws-paper-tint: #f4f6f1;
-  --ws-line: #dce2d9;
-  --ws-line-strong: #aebcb1;
+  --ws-paper-tint: #f2f4f0;
+  --ws-line: #dfe4dc;
+  --ws-field-line: #7f9083;
   --ws-text: #182d23;
   --ws-muted: #53685b;
   --ws-accent: #175c42;
@@ -17,22 +19,29 @@
   --ws-bad-bg: #fce9e3;
   --ws-info: #225c7f;
   --ws-info-bg: #e3eff7;
-  --ws-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
-  --ws-display: "Instrument Sans", "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
-  --ws-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
-  color: var(--ws-text);
-  font: 400 15px/1.5 var(--ws-sans);
-  -webkit-text-size-adjust: 100%;
+  --ws-chart: #6fa387;
+  /* The brand green surface is the same in both appearances. */
+  --ws-side: #143227;
+  --ws-side-hover: #1e4133;
+  --ws-side-selected: #2c5140;
+  --ws-side-text: #eef5ea;
+  --ws-side-muted: #adc3b4;
+  --ws-mark: #c7f19e;
+  --h: 36px;
+  --r: 8px;
+  --r-card: 12px;
+  --ws-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --ws-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
-
-html[data-theme="dark"] :is(#airpc-app, .ws-dialog) {
-  --ws-canvas: #101b16;
-  --ws-paper: #17261e;
-  --ws-paper-tint: #1e3026;
-  --ws-line: #364b3f;
-  --ws-line-strong: #617b69;
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ws-canvas: #101914;
+  --ws-paper: #17241d;
+  --ws-paper-tint: #1f2f26;
+  --ws-line: #31443a;
+  --ws-field-line: #688173;
   --ws-text: #eaf1e7;
-  --ws-muted: #b3c3b8;
+  --ws-muted: #adbfb3;
   --ws-accent: #a6ddb1;
   --ws-accent-hover: #c4edca;
   --ws-on-accent: #13341f;
@@ -43,279 +52,273 @@ html[data-theme="dark"] :is(#airpc-app, .ws-dialog) {
   --ws-bad-bg: #492f2a;
   --ws-info: #acd9f1;
   --ws-info-bg: #263d49;
+  --ws-chart: #5d8a6e;
+  --ws-side: #122b21;
+  --ws-side-hover: #1c3a2e;
+  --ws-side-selected: #2a4b3b;
 }
+@media (pointer: coarse) { :root { --h: 44px; } }
 
-#airpc-app[hidden], #airpc-app [hidden], .ws-dialog [hidden] { display: none !important; }
+/* Keyboard focus must not scroll underneath the sticky toolbar or a dialog's title bar. */
+html, .ws-dialog { scroll-padding-top: calc(var(--h) + 32px); }
+body { margin: 0; background: var(--ws-canvas); }
+[hidden], #airpc-app [hidden], .ws-dialog [hidden], #login-shell [hidden] { display: none !important; }
+#airpc-app, .ws-dialog, #login-shell { color: var(--ws-text); font: 400 14px/1.5 var(--ws-sans); -webkit-text-size-adjust: 100%; }
 #airpc-app { background: var(--ws-canvas); min-height: 100vh; min-height: 100dvh; }
-:is(#airpc-app, .ws-dialog), :is(#airpc-app, .ws-dialog) * { box-sizing: border-box; }
-:is(#airpc-app, .ws-dialog) :is(h1,h2,h3,p,ul,dl,dt,dd,form) { margin: 0; }
-:is(#airpc-app, .ws-dialog) :is(button,input,select,textarea) { color: inherit; font: inherit; }
-:is(#airpc-app, .ws-dialog) button { cursor: pointer; }
-:is(#airpc-app, .ws-dialog) button:disabled { opacity: .5; cursor: not-allowed; }
-:is(#airpc-app, .ws-dialog) :focus-visible { outline: 3px solid #d89224; outline-offset: 3px; }
-:is(#airpc-app, .ws-dialog) svg { flex: 0 0 auto; width: 18px; height: 18px; }
+
+/* ---- Shared base and controls ---- */
+:is(#airpc-app, .ws-dialog, #login-shell), :is(#airpc-app, .ws-dialog, #login-shell) * { box-sizing: border-box; }
+:is(#airpc-app, .ws-dialog, #login-shell) :where(h1,h2,h3,p,ul,dl,dt,dd,form) { margin: 0; }
+:is(#airpc-app, .ws-dialog, #login-shell) :where(button,input,select,textarea) { color: inherit; font: inherit; }
+:is(#airpc-app, .ws-dialog, #login-shell) button { cursor: pointer; touch-action: manipulation; }
+:is(#airpc-app, .ws-dialog, #login-shell) button:disabled { opacity: .45; cursor: default; }
+:is(#airpc-app, .ws-dialog, #login-shell) :focus-visible { outline: 3px solid var(--ws-accent); outline-offset: 2px; }
+:is(#airpc-app, .ws-dialog, #login-shell) svg { flex: none; width: 16px; height: 16px; }
 :is(#airpc-app, .ws-dialog) .muted { color: var(--ws-muted); }
 :is(#airpc-app, .ws-dialog) .stack { display: grid; gap: 16px; }
-#airpc-app .ws-layout { display: grid; grid-template-columns: 232px minmax(0,1fr); align-items: start; min-height: 100vh; }
-#airpc-app .ws-main, #airpc-app .ws-content {
-  display: block; width: auto; min-width: 0; min-height: 0; margin: 0; border: 0; border-radius: 0;
-  background: transparent; box-shadow: none; overflow: visible;
+
+:is(#airpc-app, .ws-dialog, #login-shell) .btn, #airpc-app .ws-menu {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: var(--h); max-width: 100%;
+  padding: 4px 14px; border: 1px solid var(--ws-line); border-radius: var(--r); background: var(--ws-paper);
+  color: var(--ws-text); text-decoration: none; font-weight: 500; line-height: 1.3; text-align: center;
 }
+:is(#airpc-app, .ws-dialog, #login-shell) .btn:not(:disabled):hover, #airpc-app .ws-menu:hover { background: var(--ws-paper-tint); }
+:is(#airpc-app, .ws-dialog, #login-shell) .btn:not(:disabled):active { filter: brightness(.95); }
+:is(#airpc-app, .ws-dialog, #login-shell) .btn.primary { background: var(--ws-accent); border-color: transparent; color: var(--ws-on-accent); }
+:is(#airpc-app, .ws-dialog, #login-shell) .btn.primary:not(:disabled):hover { background: var(--ws-accent-hover); }
+:is(#airpc-app, .ws-dialog) .btn.danger { color: var(--ws-bad); background: var(--ws-bad-bg); border-color: transparent; }
+:is(#airpc-app, .ws-dialog) .btn.danger:not(:disabled):hover { background: var(--ws-bad-bg); border-color: var(--ws-bad); }
+
+:is(#airpc-app, .ws-dialog, #login-shell) :where(input:not([type=checkbox]):not([type=radio]),select,textarea) {
+  min-width: 0; width: 100%; min-height: var(--h); margin: 0; padding: 4px 12px;
+  color: var(--ws-text); border: 1px solid var(--ws-field-line); border-radius: var(--r); background-color: var(--ws-paper); font-weight: 400;
+}
+:is(#airpc-app, .ws-dialog) select {
+  appearance: none; -webkit-appearance: none; padding-inline-end: 32px; cursor: pointer; text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23808c84' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center;
+}
+:is(#airpc-app, .ws-dialog) textarea { resize: vertical; min-height: 88px; padding-block: 8px; }
+:is(#airpc-app, .ws-dialog) :is(input,textarea)::placeholder { color: var(--ws-muted); }
+:is(#airpc-app, .ws-dialog) :is(input,select,textarea):disabled { opacity: .6; }
+:is(#airpc-app, .ws-dialog) label { margin: 0; }
+:is(#airpc-app, .ws-dialog) .field { display: grid; align-content: start; min-width: 0; gap: 4px; margin: 0; font-size: 13px; font-weight: 500; }
+:is(#airpc-app, .ws-dialog) .field :is(input,select,textarea) { font-size: 14px; }
+:is(#airpc-app, .ws-dialog) .field small { color: var(--ws-muted); font-size: 12px; font-weight: 400; }
+:is(#airpc-app, .ws-dialog) .form-grid { display: grid; gap: 16px; min-width: 0; }
+:is(#airpc-app, .ws-dialog) .form-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+:is(#airpc-app, .ws-dialog) .feedback:not(:empty) { margin-top: 12px; padding: 8px 12px; border-radius: var(--r); background: var(--ws-paper-tint); font-size: 13px; }
+:is(#airpc-app, .ws-dialog) .feedback:is([role=alert],.error):not(:empty) { background: var(--ws-bad-bg); color: var(--ws-bad); }
+
+/* ---- Sidebar and toolbar ---- */
+#airpc-app .ws-layout { display: grid; grid-template-columns: 232px minmax(0,1fr); align-items: start; min-height: 100vh; min-height: 100dvh; }
+#airpc-app .ws-main { min-width: 0; }
 #airpc-app .ws-sidebar {
   position: sticky; top: 0; z-index: 5; height: 100vh; height: 100dvh; overflow-y: auto;
-  display: flex; flex-direction: column; gap: 26px; padding: 29px 16px 20px;
-  background: linear-gradient(160deg,#193d2f 0%,#122e23 56%,#122b21 100%); color: #eff6eb;
-  scrollbar-width: thin;
+  display: flex; flex-direction: column; gap: 24px; padding: 16px 12px; background: var(--ws-side); color: var(--ws-side-text); scrollbar-width: thin;
 }
-#airpc-app .ws-brand { display: flex; align-items: center; gap: 12px; padding: 0 9px; min-height: 46px; text-decoration: none; color: #fafcf6; }
-#airpc-app .ws-mark { width: 37px; height: 37px; position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; color: #c7f19e; }
-#airpc-app .ws-mark svg { width: 35px; height: 35px; }
-#airpc-app .ws-mark i { width: 5px; height: 14px; background: currentColor; border-radius: 1px; margin-inline: 1.5px; transform: skew(-14deg); }
-#airpc-app .ws-mark i:nth-child(2) { height: 22px; }
-#airpc-app .ws-mark i:nth-child(3) { height: 30px; }
-#airpc-app .ws-brand-copy { display: grid; gap: 2px; min-width: 0; font-weight: 700; }
-#airpc-app .ws-brand-copy :is(b,strong) { font: 760 1.44rem/1.05 var(--ws-display); letter-spacing: -.065em; }
-#airpc-app .ws-brand-copy small, #airpc-app .ws-small { color: #bdcdbf; font-size: .73rem; line-height: 1.25; font-weight: 450; }
-#airpc-app .ws-nav-label { margin: 4px 10px 11px; color: #b2c5b8; font: 600 .635rem/1.4 var(--ws-mono); text-transform: uppercase; letter-spacing: .13em; }
-#airpc-app .ws-nav, #airpc-app .ws-utilities { display: grid; gap: 5px; }
-#airpc-app .ws-nav-item, #airpc-app .ws-utilities button {
-  width: 100%; min-height: 41px; display: flex; align-items: center; gap: 11px; padding: 10px 12px;
-  color: #d1ded2; text-align: start; text-decoration: none; background: transparent; border: 1px solid transparent;
-  border-radius: 6px; font-size: .86rem; line-height: 1.25; font-weight: 520;
+#airpc-app .ws-sidebar :focus-visible { outline-color: var(--ws-mark); outline-offset: -2px; }
+#airpc-app .ws-brand { display: flex; align-items: center; gap: 12px; padding: 0 8px; min-height: var(--h); }
+:is(#airpc-app, #login-shell) .ws-mark { display: inline-flex; align-items: flex-end; justify-content: center; gap: 3px; height: 24px; transform: skew(-14deg); }
+:is(#airpc-app, #login-shell) .ws-mark i { width: 5px; height: 12px; background: currentColor; border-radius: 1px; }
+:is(#airpc-app, #login-shell) .ws-mark i:nth-child(2) { height: 18px; }
+:is(#airpc-app, #login-shell) .ws-mark i:nth-child(3) { height: 24px; }
+#airpc-app .ws-brand .ws-mark { color: var(--ws-mark); width: 24px; }
+#airpc-app .ws-brand-copy { display: grid; min-width: 0; line-height: 1.25; }
+#airpc-app .ws-brand-copy strong { font-size: 17px; font-weight: 600; }
+#airpc-app .ws-brand-copy small { color: var(--ws-side-muted); font-size: 12px; }
+#airpc-app .ws-nav { display: grid; gap: 2px; }
+#airpc-app .ws-nav-label { margin: 0 8px 4px; color: var(--ws-side-muted); font-size: 12px; font-weight: 500; }
+#airpc-app .ws-nav-item {
+  width: 100%; min-height: var(--h); display: flex; align-items: center; gap: 12px; padding: 4px 8px;
+  border: 0; border-radius: var(--r); background: transparent; color: var(--ws-side-text); text-align: start; text-decoration: none; line-height: 1.3;
 }
-#airpc-app .ws-nav-item:hover, #airpc-app .ws-utilities button:hover { background: #244638; color: #fff; }
-#airpc-app .ws-nav-item[aria-current="page"], #airpc-app .ws-nav-item.active {
-  color: #eaffd8; font-weight: 650; border-color: #3f604e; background: #2d4e3e;
-  box-shadow: inset 3px 0 0 #b9e896;
-}
-#airpc-app .ws-foot { display: grid; gap: 15px; margin-top: auto; }
-#airpc-app .ws-identity { display: flex; align-items: center; gap: 10px; border-top: 1px solid #3a5144; padding: 18px 9px 0; font-size: .85rem; }
+#airpc-app .ws-nav-item:hover { background: var(--ws-side-hover); }
+#airpc-app .ws-nav-item[aria-current="page"] { background: var(--ws-side-selected); font-weight: 600; }
+#airpc-app .ws-nav-item[aria-current="page"] svg { color: var(--ws-mark); }
+#airpc-app .ws-foot { display: grid; gap: 8px; margin-top: auto; }
+#airpc-app .ws-identity { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--ws-side-selected); padding: 16px 8px 0; line-height: 1.3; }
 #airpc-app .ws-identity > div { min-width: 0; }
-#airpc-app .ws-identity :is(b,strong,small) { display: block; overflow-wrap: anywhere; }
-#airpc-app .ws-avatar { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 50%; background: #dce8c7; color: #2d442e; font: 650 .78rem var(--ws-mono); }
+#airpc-app .ws-identity :is(strong,small) { display: block; overflow-wrap: anywhere; }
+#airpc-app .ws-identity strong { font-weight: 600; }
+#airpc-app .ws-identity small { color: var(--ws-side-muted); font-size: 12px; }
+#airpc-app .ws-avatar { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 50%; background: var(--ws-side-selected); font-size: 12px; font-weight: 600; }
 #airpc-app .ws-topbar {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
-  min-height: 66px; padding: 12px clamp(20px,3.6vw,56px); border-bottom: 1px solid var(--ws-line); background: var(--ws-paper);
+  position: sticky; top: 0; z-index: 4; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
+  min-height: 56px; padding: 8px 32px; border-bottom: 1px solid var(--ws-line); background: var(--ws-paper);
 }
-#airpc-app .ws-crumb, #airpc-app .ws-top-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-width: 0; }
-#airpc-app .ws-crumb { color: var(--ws-muted); font-size: .82rem; line-height: 1.3; }
-#airpc-app .ws-crumb :is(b,strong) { color: var(--ws-text); font-weight: 650; }
-#airpc-app .ws-environment, #airpc-app .ws-mode {
-  display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border: 1px solid var(--ws-line);
-  border-radius: 30px; color: var(--ws-muted); background: var(--ws-paper-tint); font-size: .72rem; font-weight: 650;
-}
-#airpc-app .ws-customer { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 0; font-size: .78rem; font-weight: 550; color: var(--ws-muted); }
-#airpc-app .ws-topbar select { min-height: 35px; max-width: min(240px,74vw); width: auto; font-size: .81rem; }
+#airpc-app .ws-crumb, #airpc-app .ws-top-actions, #airpc-app .ws-utilities { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#airpc-app .ws-crumb { color: var(--ws-muted); font-size: 13px; }
+#airpc-app .ws-crumb strong { color: var(--ws-text); font-weight: 600; }
+#airpc-app .ws-crumb > svg { width: 12px; height: 12px; }
+#airpc-app .ws-top-actions { flex-wrap: wrap; margin-inline-start: auto; }
+#airpc-app .ws-topbar select.ws-customer { width: auto; max-width: min(248px,52vw); }
+#airpc-app .ws-utilities .btn { min-width: var(--h); padding-inline: 8px; }
 #airpc-app .ws-menu, #airpc-app .ws-overlay { display: none; }
-#airpc-app .ws-content { width: min(1480px,100%); margin-inline: auto; padding: clamp(26px,3.5vw,55px) clamp(20px,3.6vw,56px) 66px; }
-#airpc-app .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: clamp(22px,2.9vw,36px); padding: 0; }
-#airpc-app .page-intro { min-width: 0; }
-#airpc-app .page-intro h1 { margin: 0; color: var(--ws-text); font: 640 clamp(2rem,3.6vw,3.5rem)/1.05 var(--ws-display); letter-spacing: -.063em; overflow-wrap: anywhere; }
-#airpc-app .page-intro p { max-width: 67ch; color: var(--ws-muted); font-size: .95rem; line-height: 1.55; margin-top: 9px; }
-#airpc-app .page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-#airpc-app .page-body { display: grid; gap: 22px; min-width: 0; }
-#airpc-app .stats-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
-#airpc-app .stat-card, #airpc-app .overview-card, #airpc-app .panel {
-  display: block; min-width: 0; border: 1px solid var(--ws-line); border-radius: 10px; background: var(--ws-paper);
-}
-#airpc-app .stat-card { text-align: start; padding: clamp(15px,1.7vw,25px); position: relative; overflow: hidden; }
-#airpc-app .stat-card:first-child { background: var(--ws-soft); border-color: color-mix(in srgb,var(--ws-accent) 20%,var(--ws-line)); }
-#airpc-app .stat-label { display: flex; align-items: center; gap: 6px; color: var(--ws-muted); font-weight: 620; font-size: .8rem; line-height: 1.35; }
-#airpc-app .stat-label svg { width: 15px; height: 15px; }
-#airpc-app .stat-value { display: block; color: var(--ws-text); font: 570 clamp(1.85rem,2.7vw,2.8rem)/1.1 var(--ws-display); font-variant-numeric: tabular-nums; letter-spacing: -.065em; margin: 15px 0 5px; }
-#airpc-app .stat-note { display: block; color: var(--ws-muted); font-size: .76rem; line-height: 1.4; }
-#airpc-app .overview-grid { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(245px,1fr); gap: 16px; }
-#airpc-app .overview-card { align-self: start; padding: clamp(18px,2vw,29px); }
-#airpc-app .overview-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
-#airpc-app .overview-card :is(h2,h3), #airpc-app .panel h2, .ws-dialog h2 { font: 650 clamp(1.15rem,1.5vw,1.45rem)/1.2 var(--ws-display); letter-spacing: -.035em; }
-#airpc-app :is(.activity-list,.shortcut-list) { list-style: none; padding: 0; margin: 0; }
-#airpc-app .activity-row, #airpc-app .quick-link {
-  display: flex; gap: 12px; align-items: center; width: 100%; background: transparent; color: var(--ws-text);
-  text-align: start; border: 0; border-top: 1px solid var(--ws-line); min-height: 59px; padding: 12px 0;
-}
-#airpc-app .activity-row > div, #airpc-app .quick-link > div { min-width: 0; }
-#airpc-app :is(.activity-row,.quick-link) :is(strong,b) { display: block; font-size: .9rem; line-height: 1.35; }
-#airpc-app :is(.activity-row,.quick-link) :is(small,p) { display: block; color: var(--ws-muted); font-size: .78rem; }
-#airpc-app :is(.activity-row,.quick-link) > :is(svg:last-child,.badge:last-child) { margin-left: auto; }
-#airpc-app .quick-link:hover, #airpc-app button.activity-row:hover { color: var(--ws-accent); background: var(--ws-paper-tint); }
-#airpc-app .activity-bullet { display: grid; place-items: center; width: 34px; height: 34px; flex: none; background: var(--ws-soft); color: var(--ws-accent); border-radius: 7px; }
-#airpc-app .status-dot { width: 7px; height: 7px; display: inline-block; border-radius: 50%; background: currentColor; flex: none; }
 
-:is(#airpc-app, .ws-dialog) .btn, #airpc-app .ws-menu, .ws-dialog-head > button {
-  display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; max-width: 100%;
-  padding: 8px 13px; border: 1px solid var(--ws-line-strong); border-radius: 6px; background: var(--ws-paper);
-  color: var(--ws-text); text-decoration: none; font-weight: 620; font-size: .84rem; line-height: 1.3; text-align: center;
-}
-:is(#airpc-app, .ws-dialog) .btn:not(:disabled):hover, #airpc-app .ws-menu:hover, .ws-dialog-head > button:hover { border-color: var(--ws-accent); background: var(--ws-paper-tint); }
-:is(#airpc-app, .ws-dialog) .btn.primary { background: var(--ws-accent); border-color: var(--ws-accent); color: var(--ws-on-accent); }
-:is(#airpc-app, .ws-dialog) .btn.primary:not(:disabled):hover { background: var(--ws-accent-hover); border-color: var(--ws-accent-hover); }
-:is(#airpc-app, .ws-dialog) .btn.subtle { border-color: var(--ws-line); }
-:is(#airpc-app, .ws-dialog) .btn.danger { color: var(--ws-bad); background: var(--ws-bad-bg); border-color: color-mix(in srgb,var(--ws-bad) 38%,var(--ws-line)); }
-:is(#airpc-app, .ws-dialog) .btn.danger:not(:disabled):hover { border-color: var(--ws-bad); }
-:is(#airpc-app, .ws-dialog) .btn:disabled { opacity: .5; }
-#airpc-app .ws-menu { display: none; width: 38px; padding: 8px; }
-:is(#airpc-app, .ws-dialog) .badge { display: inline-flex; align-items: center; gap: 5px; width: max-content; max-width: 100%; padding: 3px 9px; border-radius: 24px; background: var(--ws-paper-tint); color: var(--ws-muted); font-size: .72rem; font-weight: 650; line-height: 1.5; }
+/* ---- Page ---- */
+#airpc-app .ws-content { width: min(1280px,100%); margin-inline: auto; padding: 32px 32px 64px; }
+#airpc-app .ws-content:focus { outline: none; }
+#airpc-app .page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+#airpc-app .page-intro { min-width: 0; }
+#airpc-app .page-intro h1 { font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
+#airpc-app .page-intro p { max-width: 68ch; margin-top: 4px; color: var(--ws-muted); }
+#airpc-app .page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#airpc-app .page-body { display: grid; gap: 16px; min-width: 0; }
+#airpc-app .page-body > .btn { justify-self: start; }
+#airpc-app :is(.stat-card,.overview-card,.panel) { min-width: 0; border: 1px solid var(--ws-line); border-radius: var(--r-card); background: var(--ws-paper); }
+.ws-dialog h2, #airpc-app :is(.overview-card,.panel) h2 { font-size: 17px; line-height: 1.3; font-weight: 600; }
+
+/* ---- Overview ---- */
+#airpc-app .stats-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px; }
+#airpc-app .stats-grid:has(> :nth-child(2):last-child) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+#airpc-app .stat-card { display: grid; align-content: start; gap: 4px; padding: 16px 20px; color: var(--ws-text); text-align: start; }
+#airpc-app .stat-card:hover { background: var(--ws-paper-tint); }
+#airpc-app .stat-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ws-muted); font-size: 13px; font-weight: 500; }
+#airpc-app .stat-value { font-size: 28px; line-height: 1.2; font-weight: 600; font-variant-numeric: tabular-nums; }
+#airpc-app .stat-note { color: var(--ws-muted); font-size: 12px; }
+#airpc-app .overview-grid { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(248px,1fr); gap: 16px; }
+#airpc-app .overview-card { display: flex; flex-direction: column; padding: 20px; }
+#airpc-app .overview-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 24px; margin-bottom: 12px; }
+#airpc-app .overview-head > .muted { font-size: 12px; }
+#airpc-app .overview-head > .row-link { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
+#airpc-app .activity-row { display: flex; gap: 12px; align-items: center; min-height: 56px; padding: 8px 0; border-top: 1px solid var(--ws-line); }
+#airpc-app .activity-row > div { min-width: 0; }
+#airpc-app .activity-row :is(strong,small) { display: block; }
+#airpc-app .activity-row strong { font-weight: 500; }
+#airpc-app .activity-row small { font-size: 12px; font-variant-numeric: tabular-nums; }
+#airpc-app .activity-row > .badge { margin-inline-start: auto; }
+#airpc-app .ws-chart { position: relative; isolation: isolate; min-height: 144px; display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: clamp(4px,1vw,16px); align-items: end; margin-block: auto; padding-top: 8px; }
+#airpc-app .ws-chart-column { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; }
+#airpc-app .ws-chart-column > small { color: var(--ws-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#airpc-app .ws-chart-bar { width: min(100%,40px); min-height: 2px; display: block; border-radius: 4px 4px 0 0; background: var(--ws-chart); }
+#airpc-app .ws-chart-column:last-child .ws-chart-bar { background: var(--ws-accent); }
+
+/* ---- Lists: filter bar, table, badges, records ---- */
+:is(#airpc-app, .ws-dialog) .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--ws-line); }
+/* Filter labels stay for screen readers; the placeholder and the "All …" choice already say what each control does. */
+:is(#airpc-app, .ws-dialog) .toolbar > .field { position: relative; }
+:is(#airpc-app, .ws-dialog) .toolbar > .field > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#airpc-app .toolbar > :is(input[type=search], .field:has(input[type=search])) { flex: 1 1 240px; width: auto; }
+#airpc-app .toolbar > :is(select, .field:has(select)) { flex: 0 1 184px; width: auto; }
+#airpc-app .toolbar > [role=status] { margin-inline-start: auto; padding-inline-start: 8px; font-size: 12px; white-space: nowrap; }
+:is(#airpc-app, .ws-dialog) .table-wrap { width: 100%; overflow: auto; -webkit-overflow-scrolling: touch; }
+:is(#airpc-app, .ws-dialog) table { width: 100%; border-collapse: collapse; }
+:is(#airpc-app, .ws-dialog) :is(th,td) { padding: 8px 16px; text-align: start; vertical-align: middle; }
+:is(#airpc-app, .ws-dialog) th { height: 36px; color: var(--ws-muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
+:is(#airpc-app, .ws-dialog) td { height: 52px; border-top: 1px solid var(--ws-line); overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
+:is(#airpc-app, .ws-dialog) tbody tr:hover td { background: var(--ws-paper-tint); }
+:is(#airpc-app, .ws-dialog) td > small { display: block; color: var(--ws-muted); }
+:is(#airpc-app, .ws-dialog) .row-link { background: none; border: 0; color: var(--ws-accent); padding: 4px 0; font-weight: 500; text-align: start; text-underline-offset: 3px; }
+:is(#airpc-app, .ws-dialog) .row-link:hover { text-decoration: underline; }
+:is(#airpc-app, .ws-dialog) .empty { color: var(--ws-muted); padding: 24px 16px; }
+:is(#airpc-app, .ws-dialog) .badge { display: inline-flex; align-items: center; gap: 4px; width: max-content; max-width: 100%; padding: 2px 8px; border-radius: 999px; background: var(--ws-paper-tint); color: var(--ws-muted); font-size: 12px; font-weight: 500; }
 :is(#airpc-app, .ws-dialog) .badge:is(.approved,.enabled,.succeeded,.success,.good,.positive,.active,.on) { background: var(--ws-soft); color: var(--ws-accent); }
 :is(#airpc-app, .ws-dialog) .badge:is(.pending,.queued,.warning,.warn) { background: var(--ws-warning-bg); color: var(--ws-warning); }
 :is(#airpc-app, .ws-dialog) .badge:is(.running,.info) { background: var(--ws-info-bg); color: var(--ws-info); }
 :is(#airpc-app, .ws-dialog) .badge:is(.failed,.error,.danger,.bad) { background: var(--ws-bad-bg); color: var(--ws-bad); }
-:is(#airpc-app, .ws-dialog) .toolbar {
-  display: flex; align-items: end; flex-wrap: wrap; gap: 12px; padding: 17px 19px; border-bottom: 1px solid var(--ws-line);
-}
-#airpc-app .page-body > .toolbar { border: 1px solid var(--ws-line); border-radius: 8px; background: var(--ws-paper); }
-:is(#airpc-app, .ws-dialog) .toolbar > label { flex: 0 1 auto; min-width: 115px; }
-:is(#airpc-app, .ws-dialog) .toolbar > input[type=search], :is(#airpc-app, .ws-dialog) .toolbar > .field:has(input[type=search]) { flex: 1 1 210px; }
-:is(#airpc-app, .ws-dialog) .table-wrap { width: 100%; overflow: auto; border-radius: inherit; -webkit-overflow-scrolling: touch; }
-:is(#airpc-app, .ws-dialog) table { width: 100%; border-collapse: collapse; font-size: .86rem; }
-:is(#airpc-app, .ws-dialog) :is(th,td) { padding: 13px 17px; text-align: start; vertical-align: middle; }
-:is(#airpc-app, .ws-dialog) th { background: var(--ws-paper-tint); color: var(--ws-muted); font: 620 .675rem/1.4 var(--ws-mono); letter-spacing: .045em; text-transform: uppercase; }
-:is(#airpc-app, .ws-dialog) td { border-top: 1px solid var(--ws-line); line-height: 1.4; overflow-wrap: break-word; }
-:is(#airpc-app, .ws-dialog) tbody tr:hover td { background: color-mix(in srgb,var(--ws-soft) 25%,var(--ws-paper)); }
-:is(#airpc-app, .ws-dialog) td > small { display: block; color: var(--ws-muted); margin-top: 3px; }
-:is(#airpc-app, .ws-dialog) .row-link { background: none; border: 0; color: var(--ws-accent); padding: 3px 0; font-size: inherit; font-weight: 650; text-align: start; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; }
-:is(#airpc-app, .ws-dialog) .row-link:hover { text-decoration-color: currentColor; }
-:is(#airpc-app, .ws-dialog) .empty { color: var(--ws-muted); padding: 25px 18px; line-height: 1.5; }
-:is(#airpc-app, .ws-dialog) .field { display: grid; align-content: start; align-items: center; min-width: 0; gap: 6px; margin: 0; color: var(--ws-text); font-size: .8rem; font-weight: 600; }
-:is(#airpc-app, .ws-dialog) label { margin: 0; }
-:is(#airpc-app, .ws-dialog) :is(input:not([type=checkbox]):not([type=radio]),select,textarea) {
-  min-width: 0; width: 100%; min-height: 39px; margin: 0; padding: 8px 10px;
-  color: var(--ws-text); border: 1px solid var(--ws-line-strong); border-radius: 6px; background: var(--ws-paper); font-size: .86rem; font-weight: 450;
-}
-:is(#airpc-app, .ws-dialog) select { padding-inline-end: 24px; }
-:is(#airpc-app, .ws-dialog) textarea { resize: vertical; min-height: 86px; }
-:is(#airpc-app, .ws-dialog) :is(input,textarea)::placeholder { color: var(--ws-muted); }
-:is(#airpc-app, .ws-dialog) :is(input,select,textarea):disabled { opacity: .7; }
-:is(#airpc-app, .ws-dialog) .field small { color: var(--ws-muted); font-size: .75rem; font-weight: 450; line-height: 1.45; }
-:is(#airpc-app, .ws-dialog) .form-grid { display: grid; gap: 15px; min-width: 0; }
-:is(#airpc-app, .ws-dialog) .form-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 9px; margin-top: 18px; }
-:is(#airpc-app, .ws-dialog) .detail-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1px; overflow: hidden; margin: 0; border: 1px solid var(--ws-line); border-radius: 7px; background: var(--ws-line); }
-:is(#airpc-app, .ws-dialog) .detail-grid > div { display: grid; align-content: start; gap: 2px; padding: 12px 14px; min-width: 0; background: var(--ws-paper-tint); }
-:is(#airpc-app, .ws-dialog) .detail-grid dt { color: var(--ws-muted); font-size: .75rem; font-weight: 550; }
-:is(#airpc-app, .ws-dialog) .detail-grid dd { color: var(--ws-text); font-size: .9rem; overflow-wrap: anywhere; }
-:is(#airpc-app, .ws-dialog) .feedback:not(:empty) { margin-top: 10px; padding: 9px 12px; border: 1px solid var(--ws-line); border-radius: 5px; background: var(--ws-paper-tint); color: var(--ws-text); font-size: .85rem; }
-:is(#airpc-app, .ws-dialog) .feedback:is([role=alert],.error):not(:empty) { background: var(--ws-bad-bg); color: var(--ws-bad); border-color: color-mix(in srgb,var(--ws-bad) 35%,var(--ws-line)); }
-#ws-toast { position: fixed; right: clamp(12px,3vw,36px); bottom: max(18px,env(safe-area-inset-bottom,0px)); z-index: 21; max-width: min(430px,calc(100vw - 24px)); padding: 12px 17px; border: 1px solid #3a5e49; border-radius: 8px; color: #ebf4e8; background: #1d3b2b; box-shadow: 0 5px 22px #15261b24; font-size: .87rem; }
+:is(#airpc-app, .ws-dialog) .detail-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1px; overflow: hidden; margin: 0; border: 1px solid var(--ws-line); border-radius: var(--r); background: var(--ws-line); }
+:is(#airpc-app, .ws-dialog) .detail-grid > div { display: grid; align-content: start; gap: 2px; padding: 8px 12px; min-width: 0; background: var(--ws-paper); }
+:is(#airpc-app, .ws-dialog) .detail-grid > div:last-child:nth-child(odd) { grid-column: 1/-1; }
+:is(#airpc-app, .ws-dialog) .detail-grid dt { color: var(--ws-muted); font-size: 12px; }
+:is(#airpc-app, .ws-dialog) .detail-grid dd { overflow-wrap: anywhere; }
+#airpc-app .panel.stack { gap: 0; }
+#airpc-app .panel > h2 { padding: 16px 16px 12px; }
+#airpc-app .panel > .detail-grid { margin: 0 16px 16px; }
+#airpc-app .panel > .form-actions { justify-content: flex-start; margin: 0; padding: 0 16px 16px; }
+#airpc-app .panel .toolbar:has(h2) { justify-content: space-between; }
+#airpc-app .panel > div:has(> .table-wrap) { min-width: 0; }
+
+/* ---- Toast and dialogs ---- */
+#ws-toast { position: fixed; right: clamp(12px,3vw,32px); bottom: max(16px,env(safe-area-inset-bottom,0px)); z-index: 21; max-width: min(424px,calc(100vw - 24px)); padding: 12px 16px; border-radius: var(--r-card); color: var(--ws-side-text); background: var(--ws-side-selected); box-shadow: 0 8px 24px rgb(0 0 0 / 18%); }
 #ws-toast:empty, #ws-toast[hidden] { display: none; }
-.ws-dialog { width: min(520px,calc(100vw - 26px)); max-height: min(85vh,800px); overflow-y: auto; padding: 0; border: 1px solid var(--ws-line-strong); border-radius: 12px; background: var(--ws-paper); box-shadow: 0 24px 90px #09160e45; }
-.ws-dialog::backdrop { background: rgb(11 27 20 / 53%); }
-.ws-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 22px; border-bottom: 1px solid var(--ws-line); }
-.ws-dialog-head > button { min-height: 32px; }
-.ws-dialog-body { padding: 20px 22px 23px; }
-.ws-dialog-body > p:not(:last-child) { margin-bottom: 14px; color: var(--ws-muted); }
+.ws-dialog { width: min(520px,calc(100vw - 24px)); max-height: min(85vh,800px); overflow-y: auto; padding: 0; border: 1px solid var(--ws-line); border-radius: var(--r-card); background: var(--ws-paper); box-shadow: 0 24px 80px rgb(0 0 0 / 28%); }
+.ws-dialog::backdrop { background: rgb(10 24 18 / 48%); }
+.ws-dialog-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 12px 12px 20px; border-bottom: 1px solid var(--ws-line); background: var(--ws-paper); }
+.ws-dialog .ws-dialog-head > .btn { width: var(--h); padding: 0; flex: none; border-color: transparent; }
+.ws-dialog-body { padding: 20px; }
+.ws-dialog-body > p:not(:last-child) { margin-bottom: 16px; color: var(--ws-muted); }
 
+/* ---- Sign in ---- */
+#login-shell.wrap { width: min(920px,calc(100% - 48px)); margin-inline: auto; display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; padding-bottom: 48px; }
+#login-shell header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
+#login-shell .brand, #login-shell .tools { display: flex; align-items: center; gap: 8px; }
+#login-shell .brand { font-size: 17px; font-weight: 600; }
+#login-shell .brand .ws-mark { color: var(--ws-accent); margin-inline: 2px 4px; }
+#login-shell .brand small { border-inline-start: 1px solid var(--ws-line); padding-inline-start: 12px; margin-inline-start: 4px; color: var(--ws-muted); font-size: 13px; font-weight: 400; }
+#login-shell .tools .btn { min-width: var(--h); padding-inline: 8px; }
+#login-shell #theme svg { display: none; }
+:root:not([data-theme="dark"]) #login-shell #theme .to-dark, :root[data-theme="dark"] #login-shell #theme .to-light { display: block; }
+#login-shell main { display: grid; grid-template-columns: 1fr 1fr; min-height: 440px; margin-block: auto; border: 1px solid var(--ws-line); border-radius: var(--r-card); background: var(--ws-paper); overflow: hidden; }
+#login-shell .signal { display: grid; align-content: center; gap: 12px; padding: 40px; background: var(--ws-side); color: var(--ws-side-text); }
+#login-shell .org { color: var(--ws-side-muted); }
+#login-shell h1 { font-size: 40px; line-height: 1.15; font-weight: 600; letter-spacing: -.02em; }
+#login-shell h1 span { display: block; }
+#login-shell h1 span + span { color: var(--ws-mark); }
+#login-shell .content { align-self: center; min-width: 0; padding: 40px; }
+#login-shell .section-label { margin-bottom: 4px; color: var(--ws-muted); font-size: 13px; }
+#login-shell h2 { font-size: 22px; line-height: 1.25; font-weight: 600; }
+#login-shell h2:focus { outline: none; }
+#login-shell form { margin-top: 24px; }
+#login-shell label { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 500; }
+#login-shell input { margin-bottom: 16px; }
+#login-shell #submit { width: 100%; margin-top: 8px; }
+#login-shell .message { color: var(--ws-muted); font-size: 13px; }
+#login-shell .message:not(:empty) { margin-top: 16px; }
+#login-shell .message.error { color: var(--ws-bad); }
+
+/* ---- Narrower windows ---- */
 @media (max-width: 1080px) {
-  #airpc-app .ws-layout { grid-template-columns: 200px minmax(0,1fr); }
-  #airpc-app .ws-sidebar { padding-inline: 12px; }
-  #airpc-app .ws-content { padding-inline: 24px; }
+  #airpc-app .ws-layout { grid-template-columns: 208px minmax(0,1fr); }
   #airpc-app .ws-topbar { padding-inline: 24px; }
+  #airpc-app .ws-content { padding: 24px 24px 48px; }
   #airpc-app .stats-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  #airpc-app .overview-grid { grid-template-columns: minmax(0,1.35fr) minmax(210px,1fr); }
 }
-
 @media (max-width: 820px) {
   #airpc-app .ws-layout { display: block; }
   #airpc-app .ws-sidebar {
-    position: fixed; top: 0; bottom: 0; left: 0; z-index: 15; width: min(268px,83vw); height: 100vh; height: 100dvh;
+    position: fixed; top: 0; bottom: 0; left: 0; z-index: 15; width: min(264px,83vw);
     transform: translateX(-103%); visibility: hidden; transition: transform .16s ease, visibility .16s;
   }
   #airpc-app.menu-open .ws-sidebar { transform: translateX(0); visibility: visible; }
-  #airpc-app.menu-open .ws-overlay { display: block; position: fixed; inset: 0; z-index: 14; width: 100%; height: 100%; border: 0; padding: 0; background: #0f20177a; }
-  #airpc-app .ws-menu { display: inline-flex; }
-  #airpc-app .ws-topbar { min-height: 59px; padding: 10px 18px; }
-  #airpc-app .ws-crumb, #airpc-app .ws-top-actions { gap: 6px; }
-  #airpc-app .ws-content { padding: 25px 18px 45px; }
-}
-
-@media (max-width: 600px) {
-  #airpc-app .page-head { align-items: flex-start; flex-direction: column; gap: 13px; }
-  #airpc-app .page-intro h1 { font-size: 2.24rem; }
-  #airpc-app .page-actions .btn { min-height: 40px; }
+  #airpc-app.menu-open .ws-overlay { display: block; position: fixed; inset: 0; z-index: 14; width: 100%; height: 100%; border: 0; padding: 0; background: rgb(10 24 18 / 48%); }
+  #airpc-app .ws-menu { display: inline-flex; width: var(--h); padding: 0; }
+  #airpc-app .ws-crumb { margin-inline-end: auto; }
+  #airpc-app .ws-topbar { padding-inline: 16px; }
+  #airpc-app .ws-content { padding: 24px 16px 48px; }
   #airpc-app .overview-grid { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 700px) {
+  #login-shell.wrap { width: min(480px,calc(100% - 24px)); }
+  #login-shell .brand small { display: none; }
+  #login-shell main { grid-template-columns: 1fr; min-height: 0; margin-block: 8px auto; }
+  #login-shell .signal { gap: 4px; padding: 20px 24px; }
+  #login-shell h1 { font-size: 24px; }
+  #login-shell h1 span { display: inline; }
+  #login-shell .content { padding: 24px; }
+}
+@media (max-width: 600px) {
+  html { scroll-padding-top: calc(2 * var(--h) + 40px); }
+  #airpc-app .ws-topbar { display: grid; grid-template-columns: auto minmax(0,1fr) auto; }
+  #airpc-app .ws-top-actions { display: contents; }
+  #airpc-app .ws-utilities { grid-column: 3; grid-row: 1; }
+  #airpc-app .ws-topbar select.ws-customer { grid-column: 1/-1; grid-row: 2; width: 100%; max-width: none; }
+  #airpc-app .page-head { align-items: flex-start; flex-direction: column; gap: 12px; }
   #airpc-app .stats-grid { gap: 8px; }
-  #airpc-app .stat-card { padding: 15px 13px; }
-  #airpc-app .overview-card { padding: 17px; }
-  :is(#airpc-app,.ws-dialog) .toolbar { padding: 13px; gap: 8px; }
-  :is(#airpc-app,.ws-dialog) :is(th,td) { padding: 11px 10px; }
+  #airpc-app .stat-card { padding: 12px; }
+  #airpc-app .overview-card { padding: 16px; }
+  :is(#airpc-app,.ws-dialog) .toolbar { padding: 12px; }
+  #airpc-app .toolbar > :is(input[type=search], .field:has(input[type=search])) { flex-basis: 100%; }
+  #airpc-app .toolbar > :is(select, .field:has(select)) { flex: 1 1 140px; }
+  :is(#airpc-app,.ws-dialog) :is(th,td) { padding-inline: 12px; }
   :is(#airpc-app,.ws-dialog) .table-wrap table { min-width: max-content; }
-  :is(#airpc-app,.ws-dialog) .table-wrap td { max-width: 19rem; }
-  .ws-dialog-head, .ws-dialog-body { padding: 16px; }
+  :is(#airpc-app,.ws-dialog) .table-wrap td { max-width: 304px; }
+  .ws-dialog-body { padding: 16px; }
 }
 @media (max-width: 380px) {
-  #airpc-app .ws-content { padding-inline: 12px; }
-  #airpc-app .ws-topbar { padding-inline: 12px; }
+  #airpc-app .ws-content, #airpc-app .ws-topbar { padding-inline: 12px; }
   :is(#airpc-app,.ws-dialog) .detail-grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
   #airpc-app *, .ws-dialog * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
-/* Directory and record panels use the same framing as the pipeline tables. */
-#airpc-app .panel.stack { display: grid; gap: 0; }
-#airpc-app .panel > h2 { padding: 18px 19px 12px; }
-#airpc-app .panel > .detail-grid { margin: 0 19px 19px; }
-#airpc-app .panel > .form-actions { justify-content: flex-start; margin: 0; padding: 0 19px 19px; }
-#airpc-app .panel .toolbar:has(h2) { justify-content: space-between; align-items: center; }
-#airpc-app .page-body > .btn { justify-self: start; }
-#airpc-app .toolbar > select { width: auto; max-width: 100%; flex: 0 1 170px; }
-#airpc-app .toolbar > [role=status] { margin-inline-start: auto; align-self: center; font-size: .78rem; white-space: nowrap; }
-#airpc-app .panel > div:has(> .table-wrap) { min-width: 0; }
-/* The scope and display controls sit on the light workspace toolbar. */
-#airpc-app .ws-top-actions { margin-inline-start: auto; }
-#airpc-app .ws-utilities { display: inline-flex; align-items: center; gap: 5px; }
-#airpc-app .ws-utilities .btn {
-  width: auto; min-width: 35px; min-height: 35px; padding: 7px 9px; justify-content: center;
-  background: var(--ws-paper); border: 1px solid var(--ws-line); color: var(--ws-text); font-size: .8rem;
-}
-#airpc-app .ws-utilities .btn:hover { background: var(--ws-paper-tint); border-color: var(--ws-line-strong); color: var(--ws-accent); }
-#airpc-app .ws-identity small { color: #bbcebf; font-size: .73rem; }
-#airpc-app .ws-topbar select.ws-customer { display: block; width: auto; max-width: min(250px,52vw); min-height: 35px; padding: 6px 28px 6px 10px; color: var(--ws-text); }
-#airpc-app .ws-crumb > svg { width: 13px; height: 13px; color: var(--ws-muted); opacity: .72; }
-#airpc-app .ws-main > .ws-mode {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 31px;
-  border: 0; border-bottom: 1px solid var(--ws-line); border-radius: 0; margin: 0;
-  padding: 6px clamp(20px,3.6vw,56px); background: var(--ws-soft); color: var(--ws-muted);
-  font-size: .75rem; font-weight: 450; line-height: 1.35;
-}
-#airpc-app .ws-mode .status-dot { color: var(--ws-accent); }
-#airpc-app .ws-mode strong { margin-inline-end: 3px; color: var(--ws-text); font-weight: 650; }
-#airpc-app .stat-card { cursor: pointer; }
-#airpc-app .stat-card:hover { border-color: var(--ws-accent); }
-#airpc-app .stat-label svg { margin-inline-start: auto; }
-#airpc-app .stats-grid:has(> :nth-child(2):last-child) { grid-template-columns: repeat(2,minmax(0,1fr)); }
-#airpc-app .overview-head > .muted { font: 500 .7rem/1.35 var(--ws-mono); }
-#airpc-app .overview-head > .row-link { display: inline-flex; align-items: center; gap: 5px; font-size: .78rem; }
-#airpc-app .overview-head > .row-link svg { width: 14px; height: 14px; }
-#airpc-app .ws-chart {
-  position: relative; isolation: isolate; min-height: 184px; display: grid; grid-template-columns: repeat(7,minmax(0,1fr));
-  gap: clamp(4px,1vw,15px); align-items: end; padding: 12px 5px 0;
-}
-#airpc-app .ws-chart::before {
-  content: ""; position: absolute; z-index: -1; inset: 17px 0 24px; border-block: 1px solid var(--ws-line);
-  background: repeating-linear-gradient(to top,transparent 0, transparent calc(33.333% - 1px),var(--ws-line) calc(33.333% - 1px),var(--ws-line) 33.333%);
-}
-#airpc-app .ws-chart-column { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; }
-#airpc-app .ws-chart-column > small { color: var(--ws-muted); font: 530 .7rem/1.2 var(--ws-mono); }
-#airpc-app .ws-chart-column > small:first-child { color: var(--ws-text); font-weight: 650; }
-#airpc-app .ws-chart-column > small:last-child { display: grid; place-items: center; min-height: 20px; padding-top: 3px; }
-#airpc-app .ws-chart-bar { width: min(100%,41px); min-height: 2px; display: block; border-radius: 3px 3px 0 0; background: #559475; }
-#airpc-app .ws-chart-column:last-child .ws-chart-bar { background: var(--ws-accent); }
-html[data-theme="dark"] #airpc-app .ws-chart-bar { background: #5f9a76; }
-
-@media (max-width: 1080px) {
-  #airpc-app .ws-main > .ws-mode { padding-inline: 24px; }
-}
-@media (max-width: 820px) {
-  #airpc-app .ws-main > .ws-mode { padding-inline: 18px; }
-  #airpc-app .ws-crumb { margin-inline-end: auto; }
-}
-@media (max-width: 600px) {
-  #airpc-app .ws-topbar { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 7px 10px; }
-  #airpc-app .ws-utilities { grid-column: 3; grid-row: 1; }
-  #airpc-app .ws-top-actions { display: contents; }
-  #airpc-app .ws-topbar select.ws-customer { grid-column: 1/-1; grid-row: 2; width: 100%; max-width: none; }
-  #airpc-app .ws-mode > span:last-child { flex: 1 1 185px; }
-}
-@media (max-width: 380px) {
-  #airpc-app .ws-main > .ws-mode { padding-inline: 12px; }
-}
-#airpc-app .overview-grid > .overview-card { align-self: stretch; display: flex; flex-direction: column; }
-#airpc-app .overview-card > .ws-chart { min-height: 143px; margin-block: auto; }

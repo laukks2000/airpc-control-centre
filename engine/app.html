@@ -7,19 +7,19 @@
 <title>ERP sync</title>
 <style>
 /* Apple HIG, macOS-style: grouped content on a window background, translucency only on what floats (toolbar, menus, sheets). */
-:root{
-  --bg:#f5f5f7; --cell:#fff; --bar:rgb(245 245 247/.92); --pop:#fff; --fill:rgb(118 118 128/.12); --field:#fff;
-  --fg:#1d1d1f; --mut:rgb(60 60 67/.78); --line:rgb(60 60 67/.16); --line2:rgb(60 60 67/.29); --seg-on:#fff;
-  --acc:#0f7a69; --acc-fg:#fff; --acc-soft:rgb(15 122 105/.12); --acc-text:#0b6657;
-  --ok:#17702f; --warn:#855700; --bad:#c4241a; --bad-fg:#fff; --bad-soft:rgb(196 36 26/.1);
+:root{ /* colours: the Control Center's forest green (control-center/site/workspace.css) */
+  --bg:#f6f7f4; --cell:#fff; --bar:rgb(246 247 244/.92); --pop:#fff; --fill:rgb(23 92 66/.08); --field:#fff;
+  --fg:#182d23; --mut:#53685b; --line:#dfe4dc; --line2:#c2ccc0; --seg-on:#fff;
+  --acc:#175c42; --acc-fg:#fff; --acc-soft:rgb(23 92 66/.12); --acc-text:#175c42;
+  --ok:#175c42; --warn:#755411; --bad:#993c31; --bad-fg:#fff; --bad-soft:rgb(153 60 49/.1);
   --h:1.75rem; --r:6px; --r-card:10px; --ease:cubic-bezier(.32,.72,0,1);
   --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,system-ui,sans-serif;
 }
 [data-theme=dark]{
-  --bg:#1e1e1e; --cell:#2a2a2c; --bar:rgb(30 30 30/.9); --pop:#323234; --fill:rgb(120 120 128/.24); --field:rgb(120 120 128/.18);
-  --fg:#f5f5f7; --mut:rgb(235 235 245/.68); --line:rgb(235 235 245/.12); --line2:rgb(235 235 245/.24); --seg-on:#636366;
-  --acc:#4cc4ad; --acc-fg:#04201a; --acc-soft:rgb(76 196 173/.18); --acc-text:#6fd8c4;
-  --ok:#4cc38a; --warn:#e3b341; --bad:#ff7b72; --bad-fg:#2b0603; --bad-soft:rgb(255 123 114/.16);
+  --bg:#101914; --cell:#17241d; --bar:rgb(18 43 33/.92); --pop:#1f2f26; --fill:rgb(166 221 177/.12); --field:rgb(166 221 177/.06);
+  --fg:#eaf1e7; --mut:#adbfb3; --line:#31443a; --line2:#4d6357; --seg-on:#2c5140;
+  --acc:#a6ddb1; --acc-fg:#13341f; --acc-soft:rgb(166 221 177/.16); --acc-text:#a6ddb1;
+  --ok:#a6ddb1; --warn:#eed58f; --bad:#ffb5a5; --bad-fg:#3a140d; --bad-soft:rgb(255 181 165/.16);
 }
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;scroll-padding-top:110px} /* keyboard focus must not land under the toolbar */
