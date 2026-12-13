@@ -124,7 +124,8 @@ customer: absent 3, null hash 7,220 (0 backfilled), different hash 2, matching 1
   **not pushed** to Databricks and the run exits with an error. The `WARNING` line above it groups the causes (an HTTP
   status, `empty or missing detail response`, `the detail answered with a different record`). The failed keys are in
   `erp_raw/_retry/<table>.json`; the next run tries them first and removes each once it is saved. A key that fails every
-  time keeps its table FAILED: fix the cause, or remove the key from that file and note it.
+  time keeps its table FAILED, and out of Databricks, until the cause is fixed. Removing it from that file does not help
+  while the list still shows the record as new or changed: it is queued again.
 - `FAILED: <ErrorName>: ...`: the table stopped early. The message says why, for example a lock held by another run,
   every fetch failing, or a number too large for `DECIMAL(38,10)`.
 - `STOPPED: ...`: the ERP is full. The run ends there and later tables are not started.

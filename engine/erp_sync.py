@@ -27,9 +27,9 @@ Needs: erp_catalog.json next to this file; `az login` done; ERP keys in macOS Ke
 # they come from customers/<name>/customer.json.
 SETTINGS = {
     "mode": "sync",  # check = test ERP + Azure access, writes only a tiny test file | sync = copy data
-    "modules": "salesorder",  # ERP tables: one name, a comma list, or ALL
-    "date_from": "2025-11-01",  # period start (YYYY-MM-DD or yesterday). Blank = full history
-    "date_to": "2025-12-31",  # period end (blank = same as date_from)
+    "modules": "ALL",  # ERP tables: one name, a comma list, or ALL
+    "date_from": "yesterday",  # period start (YYYY-MM-DD, today or yesterday). Blank = full history
+    "date_to": "today",  # period end (blank = same as date_from)
     "max_workers": 1,  # ERP connections used at once (ERP allows 26 in total, shared with staff)
     "chunk_size": 500,  # save to Azure every N records
     "pause_seconds": 2,  # wait before each ERP request
@@ -38,7 +38,7 @@ SETTINGS = {
     "full_refresh": False,  # True = re-fetch everything in the period even if unchanged
     "backfill_null_hash": 0,  # records stored without a _row_hash (Firebird import) are NOT fetched by a normal run.
     # N = fetch at most N of them per table in this run, oldest key first (off-peak runs). 0 = off
-    "recheck_days": 0,  # also re-fetch lines of orders dated in the last N days, even if their header
+    "recheck_days": 1,  # also re-fetch lines of orders dated in the last N days, even if their header
     # looks unchanged (catches line-only edits). Costs 1 ERP call per order: ~275/day. A period that reaches
     # those days is widened to start N days ago
     "history_start": "auto",  # first date for a full-history load (YYYY-MM-DD or auto)
@@ -106,7 +106,8 @@ def sigv4_headers(
     amz_date = now.strftime("%Y%m%dT%H%M%SZ")
     datestamp = now.strftime("%Y%m%d")
     payload_hash = hashlib.sha256(b"").hexdigest()  # GET only: empty body
-    canonical_uri = quote(path or "/", safe="/~")
+    # the ERP checks a "/" inside a key as a plain "/", though it must be sent as %2F (probed live 2026-12-13)
+    canonical_uri = quote((path or "/").replace("%2F", "/"), safe="/~")
     headers = {"host": host, "x-amz-date": amz_date}
     signed = ";".join(sorted(headers))
     canonical_headers = "".join(f"{k}:{headers[k].strip()}\n" for k in sorted(headers))

@@ -39,7 +39,7 @@ Run tests that write or delete on fake storage or a disposable copy, never on pr
 
 | ID | Status | Function changed | Acceptance test to run later |
 |---|---|---|---|
-| E01 | Still open (signing left as is; HTTP 401 now logs which odd characters the key has) | `ErpClient` | Compare a plain and an escaped code in a working client. The correct key and lines come back. |
+| E01 | Fixed here for `/` (probed on the live ERP); space, `+` and non-ASCII still unverified | `sigv4_headers` | A code with `/` returns the right record. Run one code with a space, `+` and a non-ASCII letter each: the correct key and lines come back. |
 | E02 | Still open | — | Valid empty page, blank body, missing detail: only the valid empty page ends a list. Also check that a blank reply to a delete lookup does not delete. |
 | E03 | Still open | — | A short middle page with a larger total: deletion is blocked until every expected key is accounted for. |
 | E04 | Still open | — | Reversed dates are rejected at every entry point; a repeated full page ends in a clear error after a bounded number of calls. |

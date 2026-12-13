@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -104,6 +105,12 @@ def conn(raw):
     return out
 
 
+def add_log(*entries):
+    """Add to the run's log; each non-blank line starts with the time it arrived."""
+    now = time.strftime("%H:%M:%S")
+    RUN["log"] += [re.sub(r"(?m)^(?=.*\S)", f"{now} ", e) for e in entries]
+
+
 def spawn(job, cfg):
     """Start one job as its own process; None if a stop was asked."""
     # Stop = SIGINT. The job's own `finally` blocks run (erp_sync releases its Azure lock), then we leave at once:
@@ -151,9 +158,9 @@ def clear_locks(job, cfg, pid):
     try:
         where = dl.lock_targets(cfg, ALL_MODULES)[0] if job == "databricks" else cfg
         removed = es.clear_locks(es.azure_storage(where), where, pid)
-        RUN["log"] += [f"Removed the lock left in Azure: {path}\n" for path in removed] or ["No lock left behind.\n"]
+        add_log(*[f"Removed the lock left in Azure: {path}\n" for path in removed] or ["No lock left behind.\n"])
     except (Exception, SystemExit) as e:  # azure_storage exits on a bad name
-        RUN["log"].append("WARNING: could not check for a leftover lock (_staging/<table>/RUNNING in Azure): "
+        add_log("WARNING: could not check for a leftover lock (_staging/<table>/RUNNING in Azure): "
                           f"{type(e).__name__}: {str(e)[:300]}\n")
 
 
@@ -162,12 +169,12 @@ def pump(p, label="", on_full=None):
     if not p:
         return 130
     for line in p.stdout:
-        RUN["log"].append(label + line)
+        add_log(label + line)
         if on_full and line.startswith("STOPPED:"):  # erp_sync: the ERP has no connection left
             on_full(p)
     code = p.wait()
     if code == -signal.SIGKILL:
-        RUN["log"].append(label + f"WARNING: did not stop within {STOP_GRACE} s and was forced to quit.\n")
+        add_log(label + f"WARNING: did not stop within {STOP_GRACE} s and was forced to quit.\n")
     if RUN["stop"].is_set() or code < 0:  # stopped or killed; done before the page says "Stopped"
         clear_locks(p.job, p.cfg, p.pid)
     return code
@@ -201,19 +208,19 @@ def parallel(cfg):
     failed = [m for m in names if m not in ok]
     push, held = es.publishable(ok) if cfg["push_databricks"] else ([], [])
     if held:
-        RUN["log"].append("\n" + es.held_message(held) + "\n")
+        add_log("\n" + es.held_message(held) + "\n")
     if push:
         dcfg = {**{k: cfg[k] for k in ("catalog", "schema", "host")}, "only": es.push_tables(ALL_MODULES, push),
                 "source": f"abfss://{cfg['container']}@{cfg['storage_account']}.dfs.core.windows.net/{cfg['base_path']}"}
         p = spawn("databricks", dcfg)
         if not p:
-            RUN["log"].append(f"\nWARNING: not pushed to Databricks: {push}. Use the Azure to Databricks task.\n")
+            add_log(f"\nWARNING: not pushed to Databricks: {push}. Use the Azure to Databricks task.\n")
         else:
-            RUN["log"].append("\nPushing to Databricks ...\n")
+            add_log("\nPushing to Databricks ...\n")
             if pump(p) != 0:
                 failed.append("databricks push")
     if failed:
-        RUN["log"].append(f"\nDid not finish: {failed}. Saved chunks stay in Azure; run again to resume.\n")
+        add_log(f"\nDid not finish: {failed}. Saved chunks stay in Azure; run again to resume.\n")
     if RUN["stop"].is_set() and not full.is_set():
         return 130
     return 1 if failed else 0
@@ -222,6 +229,7 @@ def parallel(cfg):
 def start(job, cfg):
     done = threading.Event()
     RUN.update(procs=[], stop=threading.Event(), log=[], done=done, code=None)
+    add_log(f"Run started {time.strftime('%Y-%m-%d')}\n")  # the line stamps carry the time only
 
     def work():
         try:
@@ -230,7 +238,7 @@ def start(job, cfg):
             else:
                 RUN["code"] = pump(spawn(job, cfg))
         finally:
-            RUN["log"].append(f"\n[finished, exit code {RUN['code']}]\n")
+            add_log(f"\n[finished, exit code {RUN['code']}]\n")
             done.set()
 
     threading.Thread(target=work, daemon=True).start()
@@ -287,7 +295,7 @@ class H(BaseHTTPRequestHandler):
             busy = running()
             if self.path == "/api/stop":
                 if busy and not RUN["stop"].is_set():
-                    RUN["log"].append("\nStopping ...\n")
+                    add_log("\nStopping ...\n")
                     stop()
                 return self.send({"ok": True})
             if self.path == "/api/quit":
@@ -373,7 +381,7 @@ def _parallel_test():
         stop()  # a failed test must not leave jobs behind
         assert ended, RUN["log"]
         live = [int(l.split()[-1]) for l in RUN["log"] if " live " in l]
-        pushed = "".join(l for l in RUN["log"] if l.startswith("ONLY"))
+        pushed = "".join(l[9:] for l in RUN["log"] if l[9:].startswith("ONLY"))  # [9:] = past the time stamp
         return RUN["code"], sorted(p.name[4:] for p in Path(run_dir).glob("ran.*")), max(live), pushed
 
     code, ran, peak, pushed = go(0.5, fail=names[1])

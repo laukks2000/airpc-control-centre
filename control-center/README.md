@@ -21,6 +21,8 @@ JSDOM_PATH=~/.airpc-test/node_modules/jsdom node --test tests/workspace.test.cjs
 
 The page needs the API, so opening `site/index.html` as a file only shows a note to publish it first.
 
+To try page changes on your own computer, run `python3 dev_server.py` and open http://127.0.0.1:8000. Sign in with any username and password. It serves `site/` with a fake API and made-up data that resets on restart; nothing reaches Azure.
+
 A new database starts with `sql/01-install.sql` and `sql/02-workspace.sql`; the steps below upgrade an existing one. The zip files and the combined SQL script they mention are created by `python3 build.py` in `dist/`.
 
 # Deploy the AIRPC database-backed portal
