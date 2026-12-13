@@ -36,6 +36,8 @@ SETTINGS = {
     "limit_wait_minutes": 0,  # on "maximum 26 connections": 0 = stop at once; e.g. 3 = wait 3 min, retry (3x)
     "push_databricks": True,  # True = after saving to Azure, also merge those tables into Databricks (databricks_load.py's settings apply). False = Azure only
     "full_refresh": False,  # True = re-fetch everything in the period even if unchanged
+    "backfill_null_hash": 0,  # records stored without a _row_hash (Firebird import) are NOT fetched by a normal run.
+    # N = fetch at most N of them per table in this run, oldest key first (off-peak runs). 0 = off
     "recheck_days": 0,  # also re-fetch lines of orders dated in the last N days, even if their header
     # looks unchanged (catches line-only edits). Costs 1 ERP call per order: ~275/day. A period that reaches
     # those days is widened to start N days ago
@@ -408,12 +410,29 @@ def row_hash(record, child_names):
     ).hexdigest()
 
 
-def plan_changes(fresh_hashes, existing_hashes, full_refresh, guard_pct):
-    """Return (changed_keys, deleted_keys, warning)."""
+def split_keys(fresh_hashes, existing_hashes):
+    """(absent, null_hash, different_hash, matching): the listed keys, by what Azure holds for each."""
+    absent, null_hash, different_hash, matching = [], [], [], []
+    for k, h in fresh_hashes.items():
+        if k not in existing_hashes:
+            absent.append(k)
+        elif not existing_hashes[k]:
+            null_hash.append(k)
+        elif existing_hashes[k] != h:
+            different_hash.append(k)
+        else:
+            matching.append(k)
+    return absent, null_hash, different_hash, matching
+
+
+def plan_changes(fresh_hashes, existing_hashes, full_refresh, guard_pct, backfill=0):
+    """Return (changed_keys, deleted_keys, warning). Keys with no stored hash are left alone, except the
+    `backfill` oldest of them."""
+    absent, null_hash, different_hash, _ = split_keys(fresh_hashes, existing_hashes)
     changed = (
         list(fresh_hashes)
         if full_refresh
-        else [k for k, h in fresh_hashes.items() if existing_hashes.get(k) != h]
+        else absent + different_hash + sorted(null_hash)[: max(0, backfill)]
     )
     deleted = [k for k in existing_hashes if k not in fresh_hashes]
     warning = None
@@ -1022,9 +1041,12 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
             if k in fresh
             or (stored_dates.get(k) is not None and start <= stored_dates[k] <= end)
         }
+    absent, null_hash, different_hash, matching = split_keys(fresh, existing)
     changed, deleted, warn = plan_changes(
-        fresh, existing, cfg["full_refresh"], cfg["delete_guard_pct"]
+        fresh, existing, cfg["full_refresh"], cfg["delete_guard_pct"], int(cfg.get("backfill_null_hash") or 0)
     )
+    backfilled = 0 if cfg["full_refresh"] else len(set(changed) & set(null_hash))
+    forced = len(null_hash) + len(matching) if cfg["full_refresh"] else 0
     if warn:
         stats["warnings"].append(warn)
     # A record added or removed while listing shifts the pages, so a live one can be missed. Ask for each by its key.
@@ -1059,20 +1081,22 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
         since = (
             parse_day("today") - dt.timedelta(days=int(cfg["recheck_days"]))
         ).isoformat()
-        seen = set(changed)
+        seen = set(changed) | set(null_hash)  # no stored hash: only a backfill run fetches those
         recent = [
             k
             for k in fresh
             if k not in seen and str(headers[k].get("docdate"))[:10] >= since
         ]
         changed += recent
+        forced += len(recent)
         print(
             f"   {endpoint}: re-checking {len(recent):,} unchanged-looking records dated from {since}",
             flush=True,
         )
     print(
-        f"   {endpoint}: {len(changed):,} new/changed, {len(deleted):,} deleted, "
-        f"{len(fresh) - len(changed):,} unchanged",
+        f"   {endpoint}: absent {len(absent):,}, null hash {len(null_hash):,} ({backfilled:,} backfilled), "
+        f"different hash {len(different_hash):,}, matching {len(matching):,}, forced re-check {forced:,} -> "
+        f"{len(changed):,} to fetch, {len(deleted):,} deleted",
         flush=True,
     )
 
@@ -1328,9 +1352,15 @@ def cli(argv=None):
     p = argparse.ArgumentParser(description="SQL Account ERP -> Azure. Run settings are in SETTINGS at the top of this file.",
                                 allow_abbrev=False)
     p.add_argument("--customer", default=customer.DEFAULT, help="folder name under customers/ (default: %(default)s)")
-    name = p.parse_args(argv).customer
+    p.add_argument("--backfill-null-hash", type=int, default=SETTINGS["backfill_null_hash"], metavar="N",
+                   help="off-peak: fetch up to N records per table that have no _row_hash (default: %(default)s)")
+    args = p.parse_args(argv)
+    if args.backfill_null_hash < 0:
+        p.error("--backfill-null-hash must be 0 or more")
+    name = args.customer
     dbx = customer.databricks_settings(name)  # carried along so that the Databricks push targets the same customer
-    return {**SETTINGS, **customer.sync_settings(name), **{k: dbx[k] for k in ("catalog", "schema", "host")}}
+    return {**SETTINGS, **customer.sync_settings(name), **{k: dbx[k] for k in ("catalog", "schema", "host")},
+            "backfill_null_hash": args.backfill_null_hash}
 
 
 if __name__ == "__main__":

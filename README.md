@@ -48,6 +48,10 @@ Check `modules`, `date_from`, `date_to` and `push_databricks` in the same block 
 on (the default) it runs step 2 for the synced tables as soon as the files are saved. For a long run, put
 `caffeinate -i` in front so the Mac stays awake.
 
+**Records without a `_row_hash`** (rows from the Firebird import) are not fetched by a normal run. To fill them in,
+run off-peak with `--backfill-null-hash 1000`: at most 1,000 per table, oldest key first. The ERP has run out of memory
+after about 2,700 requests, so one batch of 1,000 per night is suggested.
+
 ### 2. Azure to Databricks (`databricks_load.py`)
 
 Merges the `erp_raw` files into the Delta tables. It inserts new rows, updates newer ones, and deletes rows that left
