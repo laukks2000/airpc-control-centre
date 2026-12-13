@@ -1,24 +1,31 @@
-"""Per-customer values from customers/<name>/customer.json. Standard library only: databricks_load.py also runs on Databricks."""
+"""Per-customer values. No secrets here, ever. Standard library only: databricks_load.py also runs on Databricks."""
 
-import json
-import os
-import re
 import sys
 
 DEFAULT = "ninamaju"
 SYNC_KEYS = ("storage_account", "container", "base_path", "keychain_service", "api_host", "api_region", "api_service")
+CUSTOMERS = {
+    "ninamaju": {
+        "storage_account": "ninamaju",  # Azure Data Lake Storage Gen2: where the Parquet files go
+        "container": "erp",
+        "base_path": "erp_raw",
+        "keychain_service": "sqlaccount-api",  # name of the macOS Keychain entry with the ERP keys, not the keys
+        "api_host": "https://api.sql.my",  # SQL Account API
+        "api_region": "ap-southeast-5",
+        "api_service": "sqlaccount",
+        "databricks": {  # where the Delta tables live
+            "catalog": "dbw_ninamaju_dev",
+            "schema": "erp_raw",
+            "host": "adb-7405607200337928.8.azuredatabricks.net",
+        },
+    },
+}
 
 
 def load(name=DEFAULT):
-    here = os.path.dirname(os.path.abspath(__file__))
-    root = os.path.join(os.path.dirname(here), "customers")
-    # shortcut: a flat upload to Databricks has no customers/ folder, so customer.json sits next to this file and `name` is
-    # not checked against it; make this explicit when a cloud job loads more than one customer
-    path = os.path.join(root, name, "customer.json") if os.path.isdir(root) else os.path.join(here, "customer.json")
-    if not re.fullmatch(r"\w+", name) or not os.path.isfile(path):
-        sys.exit(f"No config for customer '{name}' (looked for {path}).")
-    with open(path) as f:
-        return json.load(f)
+    if name not in CUSTOMERS:
+        sys.exit(f"No config for customer '{name}'.")
+    return CUSTOMERS[name]
 
 
 def sync_settings(name=DEFAULT):

@@ -20,7 +20,7 @@ After a table is merged a receipt is written to <source>/_receipts/<table>.json;
 (--force loads it anyway).
 
 Run it on Databricks compute (the SQL warehouse cannot run PySpark):
-  * notebook or job: upload this file, erp_sync.py, customer.py, erp_catalog.json and the customer's customer.json
+  * notebook or job: upload this file, erp_sync.py, customer.py and erp_catalog.json
     together, then call load(spark)
   * from your Mac with Databricks Connect (serverless):
     `uv run --extra databricks python engine/databricks_load.py --customer ninamaju`. The token is read from the
@@ -44,7 +44,7 @@ import customer
 SETTINGS = {
     "only": "",  # "" = every table, or e.g. "customer,currency" to try a few first
     "force": False,  # True (--force) = also load files that match their receipt
-    # source (abfss folder), catalog, schema and host (workspace host, not a secret) come from customers/<name>/customer.json
+    # source (abfss folder), catalog, schema and host (workspace host, not a secret) are in customer.py
     **customer.databricks_settings(),
 }
 
@@ -284,7 +284,7 @@ def main(cfg=SETTINGS):
 def cli(argv=None):
     """Command line -> the settings for main()."""
     p = argparse.ArgumentParser(description="erp_raw files on Azure -> Delta tables in Databricks.", allow_abbrev=False)
-    p.add_argument("--customer", default=customer.DEFAULT, help="folder name under customers/ (default: %(default)s)")
+    p.add_argument("--customer", default=customer.DEFAULT, help="a name in customer.py (default: %(default)s)")
     p.add_argument("--force", action="store_true", help="also load files that have not changed since their last push")
     args = p.parse_args(argv)
     return {**SETTINGS, **customer.databricks_settings(args.customer), "force": args.force}

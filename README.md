@@ -11,7 +11,6 @@ is Ninamaju. See [docs/architecture.md](docs/architecture.md) for what exists an
 | `engine/` | The sync engine, the same code for every customer, and its local web form (`app.py`) |
 | `engine/tests/` | Offline tests |
 | `control-center/` | The hosted multi-customer web portal (airpc.my). Not connected to the engine yet. See its [README](control-center/README.md) |
-| `customers/<name>/` | `customer.json`: everything specific to one customer. No secrets |
 | `docs/` | Design notes |
 
 `archive/` (old files) is on this Mac only: git ignores it.
@@ -29,7 +28,8 @@ az login                     # Azure Storage access
 
 ## Run
 
-Run these from the repository root. `--customer` defaults to `ninamaju`.
+Run these from the repository root. `--customer` defaults to `ninamaju`; each customer's storage, ERP API and
+Databricks values are in `engine/customer.py` (no secrets).
 
 ### 1. ERP to Azure (`erp_sync.py`)
 

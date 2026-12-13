@@ -8,7 +8,7 @@ engine runs by hand on one Mac, and the control center portal saves settings tha
 | Part | Today | Planned (not built) |
 |---|---|---|
 | Sign-in | Portal: username and password, one operator plus per-customer staff accounts, sessions in Azure SQL. Engine: `az login` | One Entra ID sign-in |
-| Customer list | Portal: a registry in Azure SQL (schema `airpc_workspace`). Engine: `customers/<name>/customer.json` | One registry for both |
+| Customer list | Portal: a registry in Azure SQL (schema `airpc_workspace`). Engine: `engine/customer.py` | One registry for both |
 | Web app | `control-center/`: static site on Netlify, .NET 10 API on an Azure Web App, Azure SQL. `engine/app.py`: local form, one customer | The portal starts and stops runs |
 | Storage | Ninamaju: storage account `ninamaju`, container `erp` | A separate storage container per customer |
 | Databricks | Ninamaju: catalog `dbw_ninamaju_dev`, schema `erp_raw` | A separate catalog per customer |
@@ -30,7 +30,7 @@ The Parquet files are the source of truth for the Databricks tables.
 - **Where the runner lives.** This document said "a scheduled cloud job". `control-center/README.md` hands off to a
   worker on the Ninamaju Windows machine. Pick one.
 - **Two places for customer settings.** The portal saves ERP settings per pipeline in SQL (`ErpSetup`). The engine reads
-  `customer.json` and the `SETTINGS` blocks. A runner has to read the portal's copy, or the two will drift.
+  `customer.py` and the `SETTINGS` blocks. A runner has to read the portal's copy, or the two will drift.
 - **Different limits.** The portal accepts up to 26 ERP connections and has no "push to Databricks" setting. The local
   form caps at 10.
 - **Locks.** A table lock is created atomically and owned by one run, but this is not yet tried against Azure or a

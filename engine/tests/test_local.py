@@ -289,7 +289,7 @@ import customer
 
 assert es.cli([]) == es.cli(["--customer", "ninamaju"])
 assert es.cli([])["storage_account"] == "ninamaju" and es.cli([])["catalog"] == dl.SETTINGS["catalog"]
-assert es.cli([])["modules"] == es.SETTINGS["modules"]                  # customer.json's "modules" must not replace the ERP tables
+assert es.cli([])["modules"] == es.SETTINGS["modules"]                  # customer values must not replace the ERP tables
 assert dl.cli([])["source"] == "abfss://erp@ninamaju.dfs.core.windows.net/erp_raw"
 for name in ("nobody", "../ninamaju"):
     try:

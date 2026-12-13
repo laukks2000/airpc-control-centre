@@ -24,7 +24,7 @@ Needs: erp_catalog.json next to this file; `az login` done; ERP keys in macOS Ke
 
 # ============================================================================ SETTINGS
 # Edit these, save, then run. Values specific to a customer (storage, ERP API) are not here:
-# they come from customers/<name>/customer.json.
+# they are in customer.py.
 SETTINGS = {
     "mode": "sync",  # check = test ERP + Azure access, writes only a tiny test file | sync = copy data
     "modules": "ALL",  # ERP tables: one name, a comma list, or ALL
@@ -1425,7 +1425,7 @@ def azure_storage(cfg):
         str(cfg["container"]).strip(),
     )
     if "CHANGE_ME" in (account, container):
-        sys.exit("Set storage_account and container in customers/<name>/customer.json first.")
+        sys.exit("Set storage_account and container in engine/customer.py first.")
     if not re.fullmatch(r"[a-z0-9]{3,24}", account):
         sys.exit(
             f'storage_account "{account}" is not valid: use only the account NAME (3-24 lowercase letters/numbers), '
@@ -1543,7 +1543,7 @@ def cli(argv=None):
     """Command line -> the settings for main()."""
     p = argparse.ArgumentParser(description="SQL Account ERP -> Azure. Run settings are in SETTINGS at the top of this file.",
                                 allow_abbrev=False)
-    p.add_argument("--customer", default=customer.DEFAULT, help="folder name under customers/ (default: %(default)s)")
+    p.add_argument("--customer", default=customer.DEFAULT, help="a name in customer.py (default: %(default)s)")
     p.add_argument("--backfill-null-hash", type=int, default=SETTINGS["backfill_null_hash"], metavar="N",
                    help="off-peak: fetch up to N records per table that have no _row_hash (default: %(default)s)")
     args = p.parse_args(argv)
