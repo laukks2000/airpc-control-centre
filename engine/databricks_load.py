@@ -14,7 +14,10 @@ Locks: the same per-table RUNNING file erp_sync.py uses (<source>/_staging/<tabl
 tables it loads and unlocks them when it ends, so two computers can push different tables at the same time, while a
 sync and a push of one table (or two pushes of it) wait for each other. A lock older than 24 h is treated as dead.
 Columns the table does not have (e.g. `changed`) are ignored. Undo: DESCRIBE HISTORY <table>, then RESTORE TABLE.
-Only the top-level erp_raw/*.parquet files are read: _backup/, _staging/ and firebird/ are skipped.
+Only the top-level erp_raw/*.parquet files are read: _backup/, _staging/ and firebird/ are skipped. With `only` empty,
+only files named in erp_catalog.json are loaded; unexpected and missing ones are listed.
+After a table is merged a receipt is written to <source>/_receipts/<table>.json; the same file is then skipped for 24 h
+(--force loads it anyway).
 
 Run it on Databricks compute (the SQL warehouse cannot run PySpark):
   * notebook or job: upload this file, erp_sync.py, customer.py, erp_catalog.json and the customer's customer.json

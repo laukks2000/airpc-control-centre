@@ -48,9 +48,8 @@ Check `modules`, `date_from`, `date_to` and `push_databricks` in the same block 
 on (the default) it runs step 2 for the synced tables as soon as the files are saved. For a long run, put
 `caffeinate -i` in front so the Mac stays awake.
 
-**Records without a `_row_hash`** (rows from the Firebird import) are not fetched by a normal run. To fill them in,
-run off-peak with `--backfill-null-hash 1000`: at most 1,000 per table, oldest key first. The ERP has run out of memory
-after about 2,700 requests, so one batch of 1,000 per night is suggested.
+**Records without a `_row_hash`** (rows from the Firebird import) are not fetched by a normal run. See
+[Off-peak backfill](#off-peak-backfill).
 
 ### 2. Azure to Databricks (`databricks_load.py`)
 
@@ -77,8 +76,60 @@ Settings for the `hourly` block. There is no profile switch: put these values in
 "push_databricks": True,
 ```
 
+The command, once those values are in place:
+
+```bash
+caffeinate -i uv run --extra databricks python engine/erp_sync.py --customer ninamaju
+```
+
 salesorder, deliveryorder and salesinvoice, with their line tables, are pushed only when all three succeed in the same
 run. A run with only one of them saves to Azure and does not push it; use step 2 to load it by hand.
+
+A push skips a table whose file has not changed since its last successful push (receipt in
+`erp_raw/_receipts/<table>.json`, valid 24 h). `databricks_load.py --force` loads it anyway.
+
+### Off-peak backfill
+
+```bash
+caffeinate -i uv run --extra databricks python engine/erp_sync.py --customer ninamaju --backfill-null-hash 1000
+```
+
+It fetches the detail of records stored without a `_row_hash` and writes the real hash, oldest key first.
+
+- The number is **per table**. The ERP has run out of memory after about 2,700 requests, so suggest one batch of 1,000
+  a night: set `modules` to one table (start with `customer`) rather than `ALL`.
+- It only reaches records the run lists. Master tables are listed in full; documents only between `date_from` and
+  `date_to`, so widen the period to backfill older documents.
+- Do not run it while the hourly run is going: each table takes one writer, and the second run fails that table.
+
+### Reading a table's summary
+
+```
+customer: absent 3, null hash 7,220 (0 backfilled), different hash 2, matching 12, forced re-check 0 -> 5 to fetch, 0 deleted
+```
+
+| Count | Meaning | Fetched? |
+|---|---|---|
+| absent | The ERP lists it, Azure does not have it: new, or never saved | Yes |
+| null hash | Azure has it without a `_row_hash` (Firebird import) | Only by a backfill run, or `full_refresh` |
+| different hash | The header changed since it was saved | Yes |
+| matching | The header is unchanged | No, unless forced |
+| forced re-check | Matching records fetched anyway (`recheck_days` or `full_refresh`) | Yes |
+
+"to fetch" also includes records that failed earlier and records the list skipped but the ERP still has.
+
+### A FAILED table
+
+- `FAILED: <table>: N records could not be fetched`: the good records are saved and merged in Azure, but the table is
+  **not pushed** to Databricks and the run exits with an error. The `WARNING` line above it groups the causes (an HTTP
+  status, `empty or missing detail response`, `the detail answered with a different record`). The failed keys are in
+  `erp_raw/_retry/<table>.json`; the next run tries them first and removes each once it is saved. A key that fails every
+  time keeps its table FAILED: fix the cause, or remove the key from that file and note it.
+- `FAILED: <ErrorName>: ...`: the table stopped early. The message says why, for example a lock held by another run,
+  every fetch failing, or a number too large for `DECIMAL(38,10)`.
+- `STOPPED: ...`: the ERP is full. The run ends there and later tables are not started.
+- `(HTTP 401 on /<table>: the key has space=..)`: the sign-in was refused; the flags say whether the key has characters
+  that could affect signing.
 
 ### Web form
 
@@ -106,7 +157,9 @@ uv run python engine/app.py selftest
 ## Locks
 
 While a job writes or loads a table it keeps a `RUNNING` file for that table only
-(`erp_raw/_staging/<table>/RUNNING`) and removes it when it ends. Another sync or push of the same table waits (and says
+(`erp_raw/_staging/<table>/RUNNING`) and removes it when it ends. The file is created in one step, so of two runs
+starting together only one gets it, and only the run that wrote it renews or removes it. A notebook's `load(spark)` takes
+the same locks (not tried on Databricks yet). Another sync or push of the same table waits (and says
 who holds it). Other tables are not affected, so two computers can work on different tables at once. A sync renews its
 lock after every saved chunk; a lock not renewed for 24 hours is treated as dead. **Stop** in the web form also removes
 any lock its job left behind (saved chunks stay). If a run was ended any other way (terminal closed, Mac shut down),

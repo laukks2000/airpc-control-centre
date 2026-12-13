@@ -33,8 +33,8 @@ The Parquet files are the source of truth for the Databricks tables.
   `customer.json` and the `SETTINGS` blocks. A runner has to read the portal's copy, or the two will drift.
 - **Different limits.** The portal accepts up to 26 ERP connections and has no "push to Databricks" setting. The local
   form caps at 10.
-- **Locks.** A table lock is "check, then write". Two runs starting in the same second both get it. A scheduler needs an
-  atomic lock.
+- **Locks.** A table lock is created atomically and owned by one run, but this is not yet tried against Azure or a
+  notebook. Test two simultaneous starts before scheduling (see [TESTING.md](../TESTING.md)).
 - **Sign-in in the cloud.** The engine signs in to Azure with your `az login` and reads keys from the Keychain. A cloud
   job needs a managed identity and Key Vault instead.
 - **Databricks token.** There is one Keychain entry (`databricks` / `token`), not one per customer.
