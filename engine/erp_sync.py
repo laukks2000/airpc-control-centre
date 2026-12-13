@@ -47,6 +47,7 @@ SETTINGS = {
 # ============================================================================
 
 import argparse
+import collections
 import datetime as dt
 import decimal
 import hashlib
@@ -55,6 +56,7 @@ import io
 import json
 import os
 import random
+import re
 import socket
 import sys
 import time
@@ -967,6 +969,32 @@ def push_databricks(cfg, storage, catalog, modules):
     dl.main(dcfg)
 
 
+def retry_path(cfg, endpoint):
+    return f"{cfg['base_path']}/_retry/{endpoint}.json"
+
+
+def read_retry(storage, cfg, endpoint):
+    """Keys that failed in earlier runs and are not saved yet."""
+    path = retry_path(cfg, endpoint)
+    return json.loads(storage.read(path)) if storage.exists(path) else []
+
+
+def write_retry(storage, cfg, endpoint, keys):
+    path = retry_path(cfg, endpoint)
+    if keys:
+        storage.write(path, json.dumps(sorted(keys)).encode())
+    elif storage.exists(path):
+        storage.delete(path)
+
+
+def fail_causes(failed):
+    """'12 x HTTP 401, 3 x empty or missing detail response' from (key, message) pairs."""
+    causes = collections.Counter(
+        m[0] if (m := re.search(r"HTTP \d{3}", msg)) else msg.split(" -> ")[-1][:60] for _, msg in failed
+    )
+    return ", ".join(f"{n:,} x {cause}" for cause, n in causes.most_common())
+
+
 def sync_module(client, storage, catalog, endpoint, cfg):
     lock = take_lock(storage, cfg, endpoint)
     try:
@@ -1019,6 +1047,10 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
         flush=True,
     )
     headers, inline, no_key = {}, {}, 0
+
+    def complete(r):  # the list's own lines are used only when every child array is there
+        return bool(child_names) and all(isinstance(r.get(c), list) for c in child_names)
+
     for r in records:
         k = r.get(key)
         if k is None or k == "":
@@ -1026,7 +1058,7 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
             continue
         k = norm(k)
         headers[k] = {c: v for c, v in r.items() if c not in child_names}
-        if any(isinstance(r.get(c), list) for c in child_names):
+        if complete(r):
             inline[k] = r
     if no_key:
         stats["warnings"].append(f"{no_key} records had no '{key}' and were skipped")
@@ -1067,7 +1099,9 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
             continue
         # still there: save what the ERP returned now, like any changed record
         headers[k] = {c: v for c, v in got[0].items() if c not in child_names}
-        inline[k], fresh[k] = got[0], row_hash(headers[k], child_names)
+        fresh[k] = row_hash(headers[k], child_names)
+        if complete(got[0]):
+            inline[k] = got[0]
         changed.append(k)
     deleted = gone
     if unsure:
@@ -1100,13 +1134,26 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
         flush=True,
     )
 
+    # keys that failed before go first. One the delete check confirmed gone is dropped; one with no stored
+    # hash waits for a backfill run, like any other
+    retry = [norm(k) for k in read_retry(storage, cfg, endpoint)]
+    pending = set(retry) - set(deleted)
+    waiting, chosen = set(null_hash), set(changed)
+    first = [k for k in retry if k in pending and (k not in waiting or k in chosen)]
+    if first:
+        print(f"   {endpoint}: {len(first):,} records that failed earlier go first", flush=True)
+    changed = list(dict.fromkeys(first + changed))
+    if len(pending) != len(set(retry)):
+        write_retry(storage, cfg, endpoint, pending)
+    vanished = []
+
     # 3. fetch lines for new/changed records, chunk by chunk, saving each chunk to Azure
     chunk = max(1, int(cfg["chunk_size"]))
     saved, failed_total, t_lines = 0, [], time.time()
     for i in range(0, len(changed), chunk):
         keys = changed[i : i + chunk]
         detail = {k: inline[k] for k in keys if k in inline}
-        need = [k for k in keys if k not in inline] if children else []
+        need = [k for k in keys if k not in inline and (children or k not in headers)]
         failed, limit_error = [], None
         if need:
             pool = ThreadPoolExecutor(max_workers=cfg["max_workers"])
@@ -1115,8 +1162,16 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
                 for n_done, f in enumerate(as_completed(futs), 1):
                     k = futs[f]
                     try:
-                        got = records_of(f.result())
-                        detail[k] = got[0] if got else {}
+                        payload = f.result()
+                        got = records_of(payload)
+                        if not got and k not in headers and payload == {"data": []}:
+                            vanished.append(k)  # an old failure the ERP says it no longer has: nothing to retry
+                        elif not got:
+                            raise ErpApiError("empty or missing detail response")
+                        elif str(got[0].get(key)) != str(k):
+                            raise ErpApiError("the detail answered with a different record")
+                        else:
+                            detail[k] = got[0]
                     except ErpConnectionLimit as e:
                         limit_error = e
                         pool.shutdown(wait=False, cancel_futures=True)
@@ -1137,9 +1192,13 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
                 pool.shutdown(wait=False, cancel_futures=True)
                 raise
             pool.shutdown()
+        for k in keys:
+            if k in detail and k not in headers:  # queued from an earlier run, not in this listing
+                headers[k] = {c: v for c, v in detail[k].items() if c not in child_names}
+                fresh[k] = row_hash(headers[k], child_names)
         bad = {k for k, _ in failed}
         failed_total += failed
-        keys = [k for k in keys if k not in bad and (not children or k in detail)]
+        keys = [k for k in keys if k not in bad and k in headers and (not children or k in detail)]
         if keys:
             now = dt.datetime.now(dt.UTC)
             stats["child_rows"] += save_chunk(
@@ -1156,6 +1215,10 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
                 stats["warnings"],
             )
         saved += len(keys)
+        still = (pending - set(keys) - set(vanished)) | bad  # a key leaves only once its header and lines are saved
+        if still != pending:
+            pending = still
+            write_retry(storage, cfg, endpoint, pending)
         write_lock(storage, f"{staging_prefix(cfg, endpoint)}/RUNNING")
         if limit_error is not None:
             print(
@@ -1171,9 +1234,13 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
             f"| about {_fmt_secs((len(changed) - done) / rate if rate else 0)} left",
             flush=True,
         )
+    if vanished:
+        stats["warnings"].append(
+            f"{len(vanished)} queued records no longer exist in the ERP and were dropped from the retry list"
+        )
     if failed_total:
         stats["warnings"].append(
-            f"{len(failed_total)} records' line items failed and will be retried next run; "
+            f"{len(failed_total)} records failed ({fail_causes(failed_total)}) and are queued for retry; "
             f"first error: {failed_total[0]}"
         )
 
@@ -1185,10 +1252,11 @@ def _sync_module(client, storage, catalog, endpoint, cfg):
     total = merge(storage, cfg, spec, endpoint, deleted, key_type)
     if failed_total and not saved:  # an outage or a revoked key must not look like a good run
         raise ErpApiError(
-            f"{endpoint}: all {len(failed_total)} line-item fetches failed, nothing new was saved; "
-            f"first error: {failed_total[0]}"
+            f"{endpoint}: all {len(failed_total)} line-item fetches failed, nothing new was saved "
+            f"({fail_causes(failed_total)}); first error: {failed_total[0]}"
         )
     stats["changed"], stats["deleted"], stats["total"] = saved, len(deleted), total
+    stats["failed"] = len(failed_total)
     if saved:
         per = (time.time() - t_lines) / saved
         print(
@@ -1321,11 +1389,14 @@ def main(cfg=SETTINGS):
                 s = sync_module(client, storage, catalog, m, cfg)
                 print(
                     f"   done: fetched {s['fetched']:,}, saved {s['changed']:,}, deleted {s['deleted']:,}, "
-                    f"line rows {s['child_rows']:,}; {s['total']:,} records now in {m}.parquet"
+                    f"line rows {s['child_rows']:,}, failed {s['failed']:,}; {s['total']:,} records now in {m}.parquet"
                 )
                 for wmsg in s["warnings"]:
                     print("   WARNING:", wmsg)
-                ok.append(m)
+                if s["failed"]:  # the good records are in Azure, but the table is incomplete: do not publish it
+                    print(f"FAILED: {m}: {s['failed']:,} records could not be fetched; not pushed to Databricks")
+                else:
+                    ok.append(m)
             except ErpConnectionLimit as e:
                 print("STOPPED:", e)
                 break  # the ERP is full: do not start the next table

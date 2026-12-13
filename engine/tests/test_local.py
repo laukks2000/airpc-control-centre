@@ -243,7 +243,7 @@ def check_confirm_delete():
 # ---- if every line fetch fails, the table failed; if some are saved, it is a warning
 def check_lines_fail():
     down = es.ErpApiError("HTTP 403")
-    s = es._sync_module(Docs([1, 2], {1: {"lines": []}, 2: down}), fresh_store(), DOC_LINES, "doc", sync_cfg())
+    s = es._sync_module(Docs([1, 2], {1: {"dockey": 1, "lines": []}, 2: down}), fresh_store(), DOC_LINES, "doc", sync_cfg())
     assert s["changed"] == 1 and s["warnings"], s
     try:
         es._sync_module(Docs([1, 2], {1: down, 2: down}), fresh_store(), DOC_LINES, "doc", sync_cfg())
