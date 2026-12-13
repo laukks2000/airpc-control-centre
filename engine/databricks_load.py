@@ -34,17 +34,20 @@ import json
 import os
 import re
 import sys
+import time
 
 import customer
 
 SETTINGS = {
     "only": "",  # "" = every table, or e.g. "customer,currency" to try a few first
+    "force": False,  # True (--force) = also load files that match their receipt
     # source (abfss folder), catalog, schema and host (workspace host, not a secret) come from customers/<name>/customer.json
     **customer.databricks_settings(),
 }
 
 
 GUARD = 0.9  # shortcut: one fixed share for every table; make it a setting if a table legitimately shrinks more
+RECEIPT_MAX_HOURS = 24  # an unchanged file is merged again after this, so a direct edit in Delta is looked at
 
 
 def should_prune(n_src, n_tgt):
@@ -55,7 +58,10 @@ def should_prune(n_src, n_tgt):
 def merge_one(spark, tgt, path, header_key):
     """MERGE one erp_raw file into its Delta table `tgt`. Returns a short text for the report."""
     df = spark.read.parquet(path)
-    src = df.select(*[c for c in spark.table(tgt).columns if c in df.columns])  # the table's own columns only
+    tgt_cols = spark.table(tgt).columns
+    if "_row_hash" in tgt_cols and "_row_hash" not in df.columns:  # could not tell Firebird rows from API rows
+        raise RuntimeError("the table has _row_hash but the file does not: nothing was changed")
+    src = df.select(*[c for c in tgt_cols if c in df.columns])  # the table's own columns only
     src.createOrReplaceTempView("erp_src")
     n_src, n_tgt = src.count(), spark.table(tgt).count()
     prune = should_prune(n_src, n_tgt)  # the file looks complete: rows missing from it are really gone
@@ -67,11 +73,16 @@ def merge_one(spark, tgt, path, header_key):
 
             src.writeTo(tgt).overwrite(F.lit(True))
             return "table replaced"
-        spark.sql(f"DELETE FROM {tgt} WHERE _parent_key IN (SELECT _parent_key FROM erp_src)")
-        src.writeTo(tgt).append()
+        from pyspark.sql import functions as F
+
+        # one atomic replace (REPLACE WHERE). The parents are listed as values: Delta documents IN with literals only
+        # shortcut: collects the parent keys to this process; join instead if a short file ever holds millions
+        parents = [r[0] for r in src.select("_parent_key").distinct().collect()]
+        if parents:
+            src.writeTo(tgt).overwrite(F.col("_parent_key").isin(parents))
         return "lines replaced per parent" + note
     newer = "(s._synced_at > t._synced_at OR t._synced_at IS NULL)"
-    if "_row_hash" in src.columns:
+    if "_row_hash" in tgt_cols:
         newer += " AND s._row_hash IS NOT NULL"
     r = spark.sql(f"MERGE INTO {tgt} t USING erp_src s ON t.{key} = s.{key} "
                   f"WHEN MATCHED AND {newer} THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
@@ -178,27 +189,60 @@ def load(spark, cfg=SETTINGS, storage=None):
             es.release_lock(storage, p)
 
 
+def has_receipt(storage, path, version, now=None):
+    """Was this exact file already merged into this table less than 24 h ago? Unreadable or missing = no."""
+    try:
+        old = json.loads(storage.read(path))
+        age = (now or dt.datetime.now(dt.UTC)) - dt.datetime.fromisoformat(old["at"])
+        return age < dt.timedelta(hours=RECEIPT_MAX_HOURS) and all(old.get(k) == v for k, v in version.items())
+    except Exception:  # noqa: BLE001 - any doubt means: merge again
+        return False
+
+
 def merge_files(spark, cfg, storage):
     here = os.path.dirname(os.path.abspath(globals().get("__file__", "x")))  # no __file__ in a notebook: use its folder
     with open(os.path.join(here, "erp_catalog.json")) as f:
-        header_key = {m["table"]: m["key"] for m in json.load(f).values()}
+        catalog = json.load(f)
+    header_key = {m["table"]: m["key"] for m in catalog.values()}
+    known = {t for m in catalog.values() if m["kind"] != "report"
+             for t in [m["table"], *(c["table"] for c in m["children"].values())]}
     want = {t.strip() for t in cfg["only"].split(",") if t.strip()}
+    started = time.time()
     # binaryFile only lists the files here; "*.parquet" does not descend into _backup/ or firebird/
-    files = spark.read.format("binaryFile").load(cfg["source"] + "/*.parquet").select("path").collect()
-    failed, done = [], 0
-    for path in sorted(r.path for r in files):
-        table = path.rsplit("/", 1)[1][: -len(".parquet")]
-        if want and table not in want:
-            continue
+    found = spark.read.format("binaryFile").load(cfg["source"] + "/*.parquet")
+    files = {r.path.rsplit("/", 1)[1][: -len(".parquet")]: r
+             for r in found.select("path", "modificationTime", "length").collect()}
+    if not want:  # everything: only the catalog's files, and say what does not match
+        if extra := sorted(set(files) - known):
+            print(f"WARNING: {len(extra)} unexpected files were not loaded: {', '.join(extra)}")
+        if gone := sorted(known - set(files)):
+            print(f"WARNING: {len(gone)} catalog tables have no file: {', '.join(gone)}")
+    base = lock_targets(cfg, catalog)[0]["base_path"]
+    failed, done, skipped = [], 0, 0
+    for table in sorted(set(files) & (want or known)):
+        source, t0 = files[table], time.time()
         tgt = cfg["catalog"] + "." + cfg["schema"] + "." + table
+        receipt = f"{base}/_receipts/{table}.json"
+        version = {"file": f"{source.modificationTime.isoformat()}/{source.length}", "target": tgt,
+                   "host": cfg.get("host")}
+        if not cfg.get("force") and has_receipt(storage, receipt, version):
+            print(f"{table}: unchanged since its last push, skipped", flush=True)
+            skipped += 1
+            continue
         try:
-            print(f"{table}: {merge_one(spark, tgt, path, header_key.get(table))}", flush=True)
-            done += 1
+            report = merge_one(spark, tgt, source.path, header_key.get(table))
         except Exception as e:  # noqa: BLE001 - one bad table must not stop the rest
-            failed.append(table)
-            print(f"{table}: FAILED {type(e).__name__}: {str(e).splitlines()[0][:300]}", flush=True)
-    print(f"\n{done} tables merged, {len(failed)} failed")
-    if not done and not failed:
+            failed.append(table)  # no receipt: the next push tries again
+            print(f"{table}: FAILED {type(e).__name__}: {(str(e).splitlines() or [''])[0][:300]}", flush=True)
+            continue
+        done += 1
+        print(f"{table}: {report} ({time.time() - t0:.0f}s)", flush=True)
+        try:
+            storage.write(receipt, json.dumps({**version, "at": dt.datetime.now(dt.UTC).isoformat()}).encode())
+        except Exception as e:  # noqa: BLE001 - the table is merged; it is only merged again next time
+            print(f"{table}: WARNING: merged, but the receipt was not saved: {type(e).__name__}")
+    print(f"\n{done} tables merged, {skipped} unchanged, {len(failed)} failed in {time.time() - started:.0f}s")
+    if not done and not failed and not skipped:
         print("WARNING: no file matched the chosen tables, nothing was loaded")
     if failed:
         raise RuntimeError(f"Failed: {failed}")  # makes a Databricks job show as failed
@@ -238,7 +282,9 @@ def cli(argv=None):
     """Command line -> the settings for main()."""
     p = argparse.ArgumentParser(description="erp_raw files on Azure -> Delta tables in Databricks.", allow_abbrev=False)
     p.add_argument("--customer", default=customer.DEFAULT, help="folder name under customers/ (default: %(default)s)")
-    return {**SETTINGS, **customer.databricks_settings(p.parse_args(argv).customer)}
+    p.add_argument("--force", action="store_true", help="also load files that have not changed since their last push")
+    args = p.parse_args(argv)
+    return {**SETTINGS, **customer.databricks_settings(args.customer), "force": args.force}
 
 
 if __name__ == "__main__":

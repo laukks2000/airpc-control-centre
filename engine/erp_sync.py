@@ -515,7 +515,11 @@ class AdlsStorage:
 
     def _write_if(self, path, data, **condition):
         """Upload beside, then rename under a condition Azure checks in the same step (If-None-Match / If-Match)."""
-        from azure.core.exceptions import ResourceExistsError, ResourceModifiedError, ResourceNotFoundError
+        from azure.core.exceptions import (
+            ResourceExistsError,
+            ResourceModifiedError,
+            ResourceNotFoundError,
+        )
 
         f = self.fs.get_file_client(f"{path}.tmp-{uuid.uuid4().hex[:8]}")
         f.upload_data(data, overwrite=True)
