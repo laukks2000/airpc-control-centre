@@ -116,7 +116,9 @@ def spawn(job, cfg):
     """Start one job as its own process; None if a stop was asked."""
     # Stop = SIGINT (Ctrl+Break on Windows). The job's own `finally` blocks run (erp_sync releases its Azure lock), then we leave at once:
     # without os._exit Python waits for the busy worker threads and Stop would look dead for minutes.
-    code = (f"import os,signal,sys,json,{JOBS[job].__name__} as m\n"
+    code = ("import os,signal,sys,json\n"
+            "print('JOBPID', os.getpid(), flush=True)\n"  # the pid its locks carry: a Windows venv's python.exe is only a launcher
+            f"import {JOBS[job].__name__} as m\n"
             "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a launcher in the background hands us SIGINT ignored
             "hasattr(signal, 'SIGBREAK') and signal.signal(signal.SIGBREAK, signal.default_int_handler)\n"  # Windows Stop
             "try: m.main({**m.SETTINGS, **json.loads(sys.argv[1])})\n"
@@ -129,7 +131,7 @@ def spawn(job, cfg):
             cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),  # Windows: Ctrl+Break reaches this job only
         )
-        p.job, p.cfg = job, cfg
+        p.job, p.cfg, p.job_pid = job, cfg, p.pid
         RUN["procs"].append(p)
     return p
 
@@ -175,6 +177,9 @@ def pump(p, label="", on_full=None):
     if not p:
         return 130
     for line in p.stdout:
+        if line.startswith("JOBPID "):  # from spawn(), not for the log
+            p.job_pid = int(line.split()[1])
+            continue
         add_log(label + line)
         if on_full and line.startswith("STOPPED:"):  # erp_sync: the ERP has no connection left
             on_full(p)
@@ -182,7 +187,7 @@ def pump(p, label="", on_full=None):
     if code == -getattr(signal, "SIGKILL", 9):
         add_log(label + f"WARNING: did not stop within {STOP_GRACE} s and was forced to quit.\n")
     if RUN["stop"].is_set() or code < 0:  # stopped or killed; done before the page says "Stopped"
-        clear_locks(p.job, p.cfg, p.pid)
+        clear_locks(p.job, p.cfg, p.job_pid)
     return code
 
 
@@ -212,7 +217,7 @@ def parallel(cfg):
                 if p and p.poll() is None:  # nobody reads it any more: it would hang, holding ERP connections
                     p.kill()
                     p.wait()
-                    clear_locks(p.job, p.cfg, p.pid)
+                    clear_locks(p.job, p.cfg, p.job_pid)
 
     threads = [threading.Thread(target=task, daemon=True) for _ in range(cfg["tasks"])]
     for t in threads:
