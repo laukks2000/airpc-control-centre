@@ -1,0 +1,181 @@
+"""Reads from Firebird. The pilot's safeguards, unchanged, checked on every connection:
+non-admin reader, role NONE, READ_ONLY, exact database path, encrypted TCP, UTF8, Srp256/Srp.
+
+Each read is one short connection with one READ ONLY SNAPSHOT transaction (lock_timeout 0), always rolled back and
+closed before the caller touches Azure. Table and column names come only from the validated map, never from outside.
+The password is never in an argument, a log line or an error message.
+"""
+
+import getpass
+import ntpath
+import os
+import re
+import struct
+import sys
+import warnings
+from contextlib import contextmanager
+from pathlib import Path
+
+from fb_map import erp_column, fb_column
+
+CHECK = """SELECT CURRENT_USER, CURRENT_ROLE,
+    RDB$GET_CONTEXT('SYSTEM','READ_ONLY'),
+    RDB$GET_CONTEXT('SYSTEM','DB_NAME'),
+    RDB$GET_CONTEXT('SYSTEM','NETWORK_PROTOCOL'),
+    RDB$GET_CONTEXT('SYSTEM','WIRE_ENCRYPTED')
+    FROM RDB$DATABASE"""
+IN_LIST = 500  # keys per IN (...)
+
+
+class Stop(Exception):
+    """A message that is safe to print: no rows, no credentials."""
+
+
+def require(ok, explanation):
+    if not ok:
+        raise Stop(explanation)
+
+
+def check_login(user):
+    require(re.fullmatch(r"[A-Z][A-Z0-9_$]{0,30}", user) is not None
+            and user not in {"SYSDBA", "PUBLIC", "ADMIN", "RDB$ADMIN"},
+            "Use the dedicated, non-admin Firebird reader issued by the DBA.")
+
+
+def validate_connection(row, user, database):
+    identity, role, readonly, db_name, protocol, encrypted = row
+    require(identity.strip() == user and role.strip() == "NONE",
+            "Unexpected login or active role. Ask the DBA to verify the reader.")
+    require(readonly == "TRUE", "Read-only check failed. Nothing read.")
+    require(db_name and ntpath.normcase(db_name) == ntpath.normcase(database),
+            "Database path mismatch. Verify the company database.")
+    require(protocol in ("TCPv4", "TCPv6") and encrypted == "TRUE",
+            "Encrypted Firebird TCP connection was not confirmed. Contact IT.")
+
+
+def load_client():
+    from firebird.driver import driver_config, get_api
+
+    require(os.name == "nt" and struct.calcsize("P") == 8, "Use 64-bit Python on Windows.")
+    root = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Firebird"
+    path = next((p for p in (root / f"Firebird_{v}_0" / "fbclient.dll" for v in (3, 4, 5)) if p.is_file()), None)
+    require(path is not None, "The 64-bit Firebird client is not in its standard Program Files folder.")
+    driver_config.fb_client_library.value = str(path)
+    driver_config.db_defaults.timeout.value = 10
+    get_api()
+
+
+def reader_password(secret_path):
+    """The stored (DPAPI) password, else a hidden prompt on a terminal, else stop."""
+    if secret_path and os.path.exists(secret_path):
+        import protect_reader
+
+        with open(secret_path, "rb") as f:
+            return protect_reader.unprotect(f.read()).decode("utf-8")
+    require(sys.stdin.isatty(), "No stored reader password (readerSecretPath) and no terminal to ask on.")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        pw = getpass.getpass("Firebird reader password (hidden): ")
+    require(bool(pw), "Empty password. No connection attempted.")
+    return pw
+
+
+class Source:
+    """`opener()` -> (connection, transaction parameters). Tests give a fake one; the real one is below."""
+
+    def __init__(self, cfg, opener=None):
+        self.user = cfg["readerUser"].strip().upper()
+        check_login(self.user)
+        self.database = cfg["firebirdDatabase"]
+        self.target = f"{cfg['firebirdHost']}/{cfg.get('firebirdPort', 3050)}:{self.database}"
+        self.secret_path = cfg.get("readerSecretPath")
+        self._pw = None
+        self._open = opener or self._real_open
+
+    def _real_open(self):
+        from firebird.driver import Isolation, TraAccessMode, connect, tpb
+
+        if self._pw is None:
+            load_client()
+            self._pw = reader_password(self.secret_path)
+        con = connect(self.target, user=self.user, password=self._pw, charset="UTF8", auth_plugin_list="Srp256,Srp")
+        return con, tpb(Isolation.SNAPSHOT, lock_timeout=0, access_mode=TraAccessMode.READ)
+
+    def close(self):
+        self._pw = None
+
+    @contextmanager
+    def session(self):
+        con, params = self._open()
+        try:
+            con.begin(params)  # READ ONLY before any SELECT
+            cur = con.cursor()
+            try:
+                cur.execute(CHECK)
+                validate_connection(cur.fetchone(), self.user, self.database)
+                yield Session(cur)
+            finally:
+                cur.close()
+        finally:
+            try:
+                con.rollback()
+            finally:
+                con.close()
+
+
+class Session:
+    def __init__(self, cur):
+        self.cur = cur
+
+    def _rows(self, entry, sql, params=()):
+        self.cur.execute(sql, list(params))
+        names = [erp_column(entry, d[0].strip().upper()) for d in self.cur.description]
+        gone = {erp_column(entry, c) for c in entry["drop"]}
+        # a large text BLOB may arrive as a stream: read it now, while the transaction is open
+        return [{n: (v.read() if hasattr(v, "read") else v) for n, v in zip(names, row, strict=True) if n not in gone}
+                for row in self.cur.fetchall()]
+
+    def now(self):
+        """The server's clock: a naive datetime in the server's local time."""
+        self.cur.execute("SELECT CURRENT_TIMESTAMP FROM RDB$DATABASE")
+        return self.cur.fetchone()[0]
+
+    def columns(self, entry):
+        """Firebird's column names for the table (a zero-row query: needs only SELECT on the table)."""
+        self.cur.execute(f"SELECT FIRST 0 * FROM {entry['firebird_table']}")
+        return [d[0].strip().upper() for d in self.cur.description]
+
+    def header_page(self, entry, after, n):
+        """The next n rows by key, after `after` (None = from the start)."""
+        k = fb_column(entry, entry["key"])
+        where, p = (f" WHERE {k} > ?", [after]) if after is not None else ("", [])
+        return self._rows(entry, f"SELECT FIRST {int(n)} * FROM {entry['firebird_table']}{where} ORDER BY {k}", p)
+
+    def window_page(self, entry, lo, hi, cursor, n):
+        """Rows with lo <= marker < hi, in (marker, key) order, after `cursor` = (marker, key) of the last row seen."""
+        m, k = entry["marker"], fb_column(entry, entry["key"])
+        sql, p = f"SELECT FIRST {int(n)} * FROM {entry['firebird_table']} WHERE {m} >= ? AND {m} < ?", [lo, hi]
+        if cursor:
+            sql += f" AND ({m} > ? OR ({m} = ? AND {k} > ?))"
+            p += [cursor[0], cursor[0], cursor[1]]
+        return self._rows(entry, f"{sql} ORDER BY {m}, {k}", p)
+
+    def dated_page(self, entry, since, after, n):
+        """Rows dated `since` or later, by key (the recent documents whose lines are re-read)."""
+        k, d = fb_column(entry, entry["key"]), fb_column(entry, entry["date_column"])
+        sql, p = f"SELECT FIRST {int(n)} * FROM {entry['firebird_table']} WHERE {d} >= ?", [since]
+        if after is not None:
+            sql += f" AND {k} > ?"
+            p.append(after)
+        return self._rows(entry, f"{sql} ORDER BY {k}", p)
+
+    def lines(self, entry, parent_keys):
+        """ALL lines of these parents."""
+        pc = fb_column(entry, entry["parent"]["column"])
+        order = pc + (f", {fb_column(entry, entry['key'])}" if entry["key"] else "")
+        out = []
+        for i in range(0, len(parent_keys), IN_LIST):
+            part = parent_keys[i : i + IN_LIST]
+            out += self._rows(entry, f"SELECT * FROM {entry['firebird_table']} WHERE {pc} IN ({','.join('?' * len(part))}) ORDER BY {order}", part)
+        return out
+

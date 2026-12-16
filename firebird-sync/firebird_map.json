@@ -1,0 +1,707 @@
+{
+ "version": 1,
+ "tables": {
+  "account": {
+   "firebird_table": "GL_ACC",
+   "key": "code",
+   "kind": "master",
+   "marker": null
+  },
+  "agent": {
+   "firebird_table": "AGENT",
+   "key": "code",
+   "kind": "master",
+   "marker": null
+  },
+  "area": {
+   "firebird_table": "AREA",
+   "key": "code",
+   "kind": "master",
+   "marker": null
+  },
+  "assetdisposal": {
+   "firebird_table": "FA_DI",
+   "key": "autokey",
+   "kind": "master",
+   "marker": null,
+   "verify": true
+  },
+  "assetgroup": {
+   "firebird_table": "FA_GROUP",
+   "key": "autokey",
+   "kind": "master",
+   "marker": null,
+   "verify": true
+  },
+  "assetitem": {
+   "firebird_table": "FA_ITEM",
+   "key": "autokey",
+   "kind": "master",
+   "marker": null,
+   "verify": true
+  },
+  "bankadjustment": {
+   "firebird_table": "GL_BA",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "verify": true,
+   "date_column": "docdate"
+  },
+  "bankadjustment_sdsdocdetail": {
+   "firebird_table": "GL_BADTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "bankadjustment",
+    "column": "dockey"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "batch": {
+   "firebird_table": "ST_BATCH",
+   "key": "autokey",
+   "kind": "master",
+   "marker": null
+  },
+  "cashpurchase": {
+   "firebird_table": "PH_CP",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "verify": true,
+   "date_column": "docdate"
+  },
+  "cashpurchase_sdsdocdetail": {
+   "firebird_table": "PH_CPDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "cashpurchase",
+    "column": "dockey"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "cashsales": {
+   "firebird_table": "SL_CS",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "cashsales_sdsdocdetail": {
+   "firebird_table": "SL_CSDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "cashsales",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "companycategory": {
+   "firebird_table": "COMPANYCATEGORY",
+   "key": "code",
+   "kind": "master",
+   "marker": null
+  },
+  "currency": {
+   "firebird_table": "CURRENCY",
+   "key": "code",
+   "kind": "master",
+   "marker": null
+  },
+  "currency_sdscurrencyrate": {
+   "firebird_table": "CURRENCYRATE",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "currency",
+    "column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "customer": {
+   "firebird_table": "AR_CUSTOMER",
+   "key": "code",
+   "kind": "master",
+   "marker": "LASTMODIFIED"
+  },
+  "customer_sdsbranch": {
+   "firebird_table": "AR_CUSTOMERBRANCH",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "customer",
+    "column": "code"
+   },
+   "marker": null
+  },
+  "customer_sdscreditcontrol": {
+   "firebird_table": "AR_CUSTOMERCRCTRL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "customer",
+    "column": "code"
+   },
+   "marker": null
+  },
+  "customer_sdsbankacc": {
+   "firebird_table": "AR_CUSTOMERBANKACC",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "customer",
+    "column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "customer_sdstariff": {
+   "firebird_table": "AR_CUSTOMERTARIFF",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "customer",
+    "column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "customerdebitnote": {
+   "firebird_table": "AR_DN",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "customerdebitnote_sdsdocdetail": {
+   "firebird_table": "AR_DNDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "customerdebitnote",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "customerinvoice": {
+   "firebird_table": "AR_IV",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "customerinvoice_sdsdocdetail": {
+   "firebird_table": "AR_IVDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "customerinvoice",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "deliveryorder": {
+   "firebird_table": "SL_DO",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "deliveryorder_sdsdocdetail": {
+   "firebird_table": "SL_DODTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "deliveryorder",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "extradeliveryorder": {
+   "firebird_table": "SL_ED",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "verify": true,
+   "date_column": "docdate"
+  },
+  "extradeliveryorder_sdsdocdetail": {
+   "firebird_table": "SL_EDDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "extradeliveryorder",
+    "column": "dockey"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "extragoodsreceived": {
+   "firebird_table": "PH_EG",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "verify": true,
+   "date_column": "docdate"
+  },
+  "extragoodsreceived_sdsdocdetail": {
+   "firebird_table": "PH_EGDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "extragoodsreceived",
+    "column": "dockey"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "goodsreceived": {
+   "firebird_table": "PH_GR",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "goodsreceived_sdsdocdetail": {
+   "firebird_table": "PH_GRDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "goodsreceived",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "itemtemplate": {
+   "firebird_table": "ST_ITEM_TPL",
+   "key": "code",
+   "kind": "master",
+   "marker": "LASTMODIFIED",
+   "verify": true
+  },
+  "itemtemplate_sdsitemtpldtl": {
+   "firebird_table": "ST_ITEM_TPLDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "itemtemplate",
+    "column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "joborder": {
+   "firebird_table": "PD_JO",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "verify": true,
+   "date_column": "docdate"
+  },
+  "joborder_sdsdocdetail": {
+   "firebird_table": "PD_JODTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "joborder",
+    "column": "dockey"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "journalentry": {
+   "firebird_table": "GL_JE",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "journalentry_sdsdocdetail": {
+   "firebird_table": "GL_JEDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "journalentry",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "location": {
+   "firebird_table": "ST_LOCATION",
+   "key": "code",
+   "kind": "master",
+   "marker": null
+  },
+  "memberpoint": {
+   "firebird_table": "SL_PT",
+   "key": "dockey",
+   "kind": "master",
+   "marker": null,
+   "verify": true,
+   "date_column": "docdate"
+  },
+  "pmmethod": {
+   "firebird_table": "PMMETHOD",
+   "key": "code",
+   "kind": "master",
+   "marker": null
+  },
+  "pricetag": {
+   "firebird_table": "ST_PRICETAG",
+   "key": "code",
+   "kind": "master",
+   "marker": "LASTMODIFIED"
+  },
+  "project": {
+   "firebird_table": "PROJECT",
+   "key": "code",
+   "kind": "master",
+   "marker": null
+  },
+  "purchasecancellednote": {
+   "firebird_table": "PH_PC",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "purchasecancellednote_sdsdocdetail": {
+   "firebird_table": "PH_PCDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "purchasecancellednote",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "purchasedebitnote": {
+   "firebird_table": "PH_SD",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "verify": true,
+   "date_column": "docdate"
+  },
+  "purchasedebitnote_sdsdocdetail": {
+   "firebird_table": "PH_SDDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "purchasedebitnote",
+    "column": "dockey"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "purchaseinvoice": {
+   "firebird_table": "PH_PI",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "purchaseinvoice_sdsdocdetail": {
+   "firebird_table": "PH_PIDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "purchaseinvoice",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "purchaseorder": {
+   "firebird_table": "PH_PO",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "purchaseorder_sdsdocdetail": {
+   "firebird_table": "PH_PODTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "purchaseorder",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "purchaserequest": {
+   "firebird_table": "PH_PQ",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "verify": true,
+   "date_column": "docdate"
+  },
+  "purchaserequest_sdsdocdetail": {
+   "firebird_table": "PH_PQDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "purchaserequest",
+    "column": "dockey"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "purchasereturned": {
+   "firebird_table": "PH_SC",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "purchasereturned_sdsdocdetail": {
+   "firebird_table": "PH_SCDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "purchasereturned",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "salescancellednote": {
+   "firebird_table": "SL_CC",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "salescancellednote_sdsdocdetail": {
+   "firebird_table": "SL_CCDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "salescancellednote",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "salescreditnote": {
+   "firebird_table": "SL_CN",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "salescreditnote_sdsdocdetail": {
+   "firebird_table": "SL_CNDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "salescreditnote",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "salesdebitnote": {
+   "firebird_table": "SL_DN",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "salesdebitnote_sdsdocdetail": {
+   "firebird_table": "SL_DNDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "salesdebitnote",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "salesinvoice": {
+   "firebird_table": "SL_IV",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "salesinvoice_sdsdocdetail": {
+   "firebird_table": "SL_IVDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "salesinvoice",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "salesorder": {
+   "firebird_table": "SL_SO",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "salesorder_sdsdocdetail": {
+   "firebird_table": "SL_SODTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "salesorder",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "salesquotation": {
+   "firebird_table": "SL_QT",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "verify": true,
+   "date_column": "docdate"
+  },
+  "salesquotation_sdsdocdetail": {
+   "firebird_table": "SL_QTDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "salesquotation",
+    "column": "dockey"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "shipper": {
+   "firebird_table": "SHIPPER",
+   "key": "autokey",
+   "kind": "master",
+   "marker": null
+  },
+  "stockadjustment": {
+   "firebird_table": "ST_AJ",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "stockadjustment_sdsdocdetail": {
+   "firebird_table": "ST_AJDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "stockadjustment",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "stockcategory": {
+   "firebird_table": "ST_CATEGORY",
+   "key": "code",
+   "kind": "master",
+   "marker": null
+  },
+  "stockgroup": {
+   "firebird_table": "ST_GROUP",
+   "key": "code",
+   "kind": "master",
+   "marker": "LASTMODIFIED"
+  },
+  "stockissue": {
+   "firebird_table": "ST_IS",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate"
+  },
+  "stockissue_sdsdocdetail": {
+   "firebird_table": "ST_ISDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "stockissue",
+    "column": "dockey"
+   },
+   "marker": null
+  },
+  "supplier": {
+   "firebird_table": "AP_SUPPLIER",
+   "key": "code",
+   "kind": "master",
+   "marker": "LASTMODIFIED",
+   "verify": true
+  },
+  "supplier_sdsbranch": {
+   "firebird_table": "AP_SUPPLIERBRANCH",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "supplier",
+    "column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "supplier_sdscreditcontrol": {
+   "firebird_table": "AP_SUPPLIERCRCTRL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "supplier",
+    "column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "supplier_sdsbankacc": {
+   "firebird_table": "AP_SUPPLIERBANKACC",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "supplier",
+    "column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "supplier_sdstariff": {
+   "firebird_table": "AP_SUPPLIERTARIFF",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "supplier",
+    "column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "tariff": {
+   "firebird_table": "TARIFF",
+   "key": "autokey",
+   "kind": "master",
+   "marker": null,
+   "verify": true
+  },
+  "tax": {
+   "firebird_table": "TAX",
+   "key": "autokey",
+   "kind": "master",
+   "marker": "LASTMODIFIED"
+  },
+  "terms": {
+   "firebird_table": "TERMS",
+   "key": "code",
+   "kind": "master",
+   "marker": null
+  },
+  "whtax": {
+   "firebird_table": "WHTAX",
+   "key": "autokey",
+   "kind": "master",
+   "marker": "LASTMODIFIED",
+   "verify": true
+  }
+ }
+}

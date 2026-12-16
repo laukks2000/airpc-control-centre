@@ -1,0 +1,21 @@
+{
+  "allowLiveRead": false,
+  "firebirdHost": "FIREBIRD-HOST-OR-IP",
+  "firebirdPort": 3050,
+  "firebirdDatabase": "C:\\PATH\\TO\\COMPANY.FDB",
+  "readerUser": "DEDICATED_READER",
+  "readerSecretPath": "C:\\ProgramData\\AirpcSync\\reader.secret",
+  "storageAccount": "ninamaju",
+  "storageContainer": "erp",
+  "storageTenantId": "",
+  "storageClientId": "",
+  "storageCertificatePath": "",
+  "erpRawPath": "erp_raw",
+  "mapPath": "firebird_map.json",
+  "marker_epoch_tz": {"epoch": "FILL IN: UTC time of LASTMODIFIED = 0", "unit": "s", "utcOffsetHours": 8},
+  "timestampUtcOffsetHours": 0,
+  "overlapSeconds": 600,
+  "pageSize": 5000,
+  "recheckDays": 1,
+  "deleteGuardPct": 90
+}
