@@ -27,3 +27,6 @@ wheels/
 control-center/backend/bin/
 control-center/backend/obj/
 airpc-build.*/
+
+# Firebird developer kit (private IP and database path; never commit)
+/Ninamaju-Firebird-to-Azure-Developer-Kit/
