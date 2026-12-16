@@ -4,8 +4,8 @@
   incremental  every 5-10 minutes: rows changed since the saved cutoff (LASTMODIFIED), their lines re-read with them
   reconcile    nightly: read every row, compare hashes, catch what the marker misses (NULL markers, deletes)
 
-Writes through erp_sync.py's own code (staging chunks, merge(), locks), so the files are the ones erp_sync writes.
-Deploy: this folder + engine/erp_sync.py, engine/customer.py, engine/erp_catalog.json. See README.md.
+Writes through erp_core.py (a copy of erp_sync.py's staging chunks, merge() and locks), so the files are the ones erp_sync writes.
+Deploy: this folder alone. See README.md.
 
     uv run python firebird_sync.py --config site.json full --tables salesorder --accept-missing salesorder
     uv run python firebird_sync.py --config site.json incremental
@@ -21,10 +21,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "engine"))  # erp_sync.py, customer.py, erp_catalog.json
 sys.path.insert(0, HERE)
 
-import erp_sync as es  # imports requests, never calls the ERP API
+import erp_core as ec  # storage, locks, merge, types: no ERP call, nothing from engine/
 import fb_map
 from fb_source import Source, Stop
 
@@ -77,25 +76,19 @@ def marker_of(naive_server_time, cfg):
 def make_storage(cfg):
     """ADLS with an injected credential: a certificate on the server, the Azure CLI login on a developer machine."""
     from azure.identity import AzureCliCredential, CertificateCredential
-    from azure.storage.filedatalake import DataLakeServiceClient
 
     cert = [cfg.get(k) for k in ("storageTenantId", "storageClientId", "storageCertificatePath")]
     if any(cert) and not all(cert):
         sys.exit("storageTenantId, storageClientId and storageCertificatePath go together.")
     cred = CertificateCredential(cert[0], cert[1], certificate_path=cert[2]) if all(cert) else AzureCliCredential()
-    st = es.AdlsStorage.__new__(es.AdlsStorage)  # erp_sync's storage code, minus its hard-wired login
-    st.where = f"abfss://{cfg['storageContainer']}@{cfg['storageAccount']}.dfs.core.windows.net"
-    st.credential = cred
-    svc = DataLakeServiceClient(f"https://{cfg['storageAccount']}.dfs.core.windows.net", credential=cred)
-    st.fs = svc.get_file_system_client(cfg["storageContainer"])
-    return st
+    return ec.AdlsStorage(cfg["storageAccount"], cfg["storageContainer"], cred)
 
 
 # ---------------------------------------------------------------- types and the row hash
 
 
 def typed_value(v, t, off):
-    """A Firebird value -> the erp_raw type `t` (the same conversion the API rows get, es.convert)."""
+    """A Firebird value -> the erp_raw type `t` (the same conversion the API rows get, ec.convert)."""
     if isinstance(v, bytes):
         v = v.decode("utf-8", "replace")
     if isinstance(v, dt.datetime):
@@ -107,7 +100,7 @@ def typed_value(v, t, off):
         v = v.isoformat()
     elif isinstance(v, str) and t == "STRING":
         v = v.rstrip()  # CHAR columns come back padded
-    return es.convert(v, t)
+    return ec.convert(v, t)
 
 
 def typed_row(raw, cols, off, bad):
@@ -171,10 +164,10 @@ def read_page(src, t, fetch):
 
 def build(t, rows, lines, bad):
     """(keys, headers, fresh hashes, detail) from raw rows: typed, grouped by parent, hashed."""
-    hcols = es.columns_for(rows, t.spec["columns"], [])
+    hcols = ec.columns_for(rows, t.spec["columns"], [])
     kids = {}
     for cn, cs in t.spec["children"].items():
-        ccols = es.columns_for(lines.get(cn, []), cs["columns"], [])
+        ccols = ec.columns_for(lines.get(cn, []), cs["columns"], [])
         pcol = t.lines[cn]["parent"]["column"]
         for r in lines.get(cn, []):
             row = typed_row(r, ccols, t.off, bad)
@@ -210,10 +203,10 @@ def handle(t, src, storage, ecfg, fetch, existing, seen, tally, warnings):
     tally["updated"] += sum(k in existing for k in changed)
     tally["unchanged"] += len(keys) - len(changed)
     if changed:
-        es.save_chunk(storage, ecfg, t.spec, t.endpoint, changed, headers, fresh, detail, t.key_type,
+        ec.save_chunk(storage, ecfg, t.spec, t.endpoint, changed, headers, fresh, detail, t.key_type,
                       dt.datetime.now(dt.UTC), warnings)
         existing.update({k: fresh[k] for k in changed})  # a key met again in this run (re-check) is not staged twice
-        es.write_lock(storage, f"{es.staging_prefix(ecfg, t.endpoint)}/RUNNING")
+        ec.write_lock(storage, f"{ec.staging_prefix(ecfg, t.endpoint)}/RUNNING")
     return rows
 
 
@@ -248,7 +241,7 @@ def sync_table(mode, t, src, storage, cfg, ecfg):
     marker = t.head["marker"]
     u = marker_of(u_naive, cfg) if marker else None
     overlap = int(cfg["overlapSeconds"]) * marker_scale(cfg)[1]
-    existing, _ = es.stored_hashes(storage, ecfg, t.spec, t.norm)
+    existing, _ = ec.stored_hashes(storage, ecfg, t.spec, t.norm)
     tally = {"read": 0, "lines": 0, "inserted": 0, "updated": 0, "unchanged": 0, "deleted": 0}
     warnings, seen, deleted = [], {}, []
     key = t.key
@@ -279,14 +272,14 @@ def sync_table(mode, t, src, storage, cfg, ecfg):
     else:  # a read of the whole table
         scan(lambda s, c: s.header_page(t.head, c, n), lambda r: r[key])
         if mode != "incremental":  # a no-marker table read in full each tick must not delete: only full and reconcile do
-            _, deleted, warn = es.plan_changes(seen, existing, False, int(cfg["deleteGuardPct"]))
+            _, deleted, warn = ec.plan_changes(seen, existing, False, int(cfg["deleteGuardPct"]))
             if warn:
                 warnings.append(warn)
             tally["deleted"] = len(deleted)
             utc = u_naive - dt.timedelta(hours=marker_scale(cfg)[2])
             state = {**state, "last_full": utc.isoformat() + "Z", "cutoff": None if u is None else u - overlap}
-    es.merge(storage, ecfg, t.spec, t.endpoint, deleted, t.key_type)  # a failure here leaves the state untouched
-    save_state(storage, spath, {**state, "run_id": es.RUN_ID, "mode": mode}, etag)
+    ec.merge(storage, ecfg, t.spec, t.endpoint, deleted, t.key_type)  # a failure here leaves the state untouched
+    save_state(storage, spath, {**state, "run_id": ec.RUN_ID, "mode": mode}, etag)
     tally["seconds"] = round(time.time() - t0, 1)
     tally["warnings"] = warnings
     return tally
@@ -295,14 +288,14 @@ def sync_table(mode, t, src, storage, cfg, ecfg):
 def run_table(mode, t, src, storage, cfg, ecfg):
     """Under the table's RUNNING lock. Returns (tally | None when skipped because another run holds the lock)."""
     try:
-        lock = es.take_lock(storage, ecfg, t.endpoint)
-    except es.ErpApiError as e:
+        lock = ec.take_lock(storage, ecfg, t.endpoint)
+    except ec.ErpApiError as e:
         print(f"-- {t.name}: skipped, another run holds the lock ({str(e)[:120]})")
         return None
     try:
         return sync_table(mode, t, src, storage, cfg, ecfg)
     finally:
-        es.release_lock(storage, lock)
+        ec.release_lock(storage, lock)
 
 
 # ---------------------------------------------------------------- commands
@@ -376,7 +369,7 @@ def main(argv=None):
     p.add_argument("--map-report", action="store_true", help="per table: erp_raw columns missing in Firebird and the reverse. Writes nothing")
     p.add_argument("--check-map", action="store_true", help="validate the map only, offline")
     a = p.parse_args(argv)
-    catalog = es.load_catalog()
+    catalog = ec.load_catalog()
     if a.check_map:
         path = load_config(a.config)["mapPath"] if os.path.exists(a.config) else os.path.join(HERE, DEFAULTS["mapPath"])
         tmap = fb_map.load_map(path, catalog)

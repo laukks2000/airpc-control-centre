@@ -2,20 +2,16 @@
 
 Firebird → `erp_raw` (Parquet on Azure Data Lake), run on Ninamaju's Windows server. One full historical load, then an
 incremental run every 5–10 minutes and a nightly reconcile. It **reads** Firebird and **writes** the same 135-file
-`erp_raw` that `engine/erp_sync.py` writes, through erp_sync's own staging, merge and lock code.
+`erp_raw` that `engine/erp_sync.py` writes, through `erp_core.py`: a copy of erp_sync's staging, merge, lock and type code.
 
 Everything new is in this folder, so it can be copied to the server on its own.
 
 ## What goes on the server
 
-| From the repo | Why |
-|---|---|
-| `firebird-sync/` (this folder, without `tests/` if you like) | the sync |
-| `engine/erp_sync.py`, `engine/customer.py`, `engine/erp_catalog.json` | storage, locks, chunks, merge, types. Only imported: **no ERP call is made** |
+This folder, and nothing else (`tests/` optional). It imports nothing from `engine/`; `erp_core.py` and `erp_catalog.json` are
+copies. No ERP call is made, and no ERP key, Databricks token or `engine/` file is needed there.
 
-Not needed there: `engine/app.py`, `engine/databricks_load.py`, `control-center/`, any ERP keys, any Databricks token.
-
-Python 3.12 (64-bit) with: `pyarrow azure-identity azure-storage-file-datalake requests keyring firebird-driver==2.1.2`
+Python 3.12 (64-bit) with: `pyarrow azure-identity azure-storage-file-datalake firebird-driver==2.1.2`
 (the pilot's pin). With uv: `uv run --with firebird-driver==2.1.2 python firebird_sync.py ...` from the repo's environment.
 The 64-bit Firebird client (`fbclient.dll`, Firebird 3/4/5 in `Program Files\Firebird`) must be installed.
 
@@ -72,7 +68,7 @@ uv run python firebird_sync.py --config site.json reconcile                     
 
 ## How it works
 
-* Per erp_raw header table with its line tables, under erp_sync's `_staging/<table>/RUNNING` lock.
+* Per erp_raw header table with its line tables, under `_staging/<table>/RUNNING` (the lock erp_sync uses).
 * **Firebird is open only while a page is read** (one `READ ONLY` `SNAPSHOT` transaction, `lock_timeout 0`, always rolled
   back, then closed) and is closed before any Azure call. Each page is the header rows and **all their lines** read in that one
   transaction, so header and lines agree.
@@ -91,10 +87,15 @@ uv run python firebird_sync.py --config site.json reconcile                     
 
 `_row_hash` = sha256 of the document in erp_raw's types (decimals at scale 10 as text, dates ISO, timestamps ISO UTC, NULL as
 null, keys sorted, `_*` columns left out) **including its lines** (sorted), so a line-only edit changes it. After a table's
-full load every row carries a Firebird hash, so the API sync would see every row as changed. Therefore, once a table's full load
-has passed and its numbers match, add it to `firebird_tables` in `engine/customer.py`: `erp_sync.py` then refuses it by
-name and skips it under `ALL`, and the web form leaves it out. The list is read from `customer.py` by the folder a run writes to
-(not a form setting), so no caller can drop it. To hand a table back to the API, remove it from that list.
+full load every row carries a Firebird hash, so the API sync would see every row as changed. Therefore a table must have **one writer**: once its full load has passed and its numbers match, stop the API sync writing it
+(on the machine that runs `engine/erp_sync.py`). Nothing in this folder can enforce that: the repo's one-writer guard
+(`firebird_tables` in `engine/customer.py`) is not on master. Until it is, leave the table out of the API sync's modules by hand.
+
+### Keeping erp_core.py in step
+
+`erp_core.py` is copied from `engine/erp_sync.py` (same functions, same file layout). If erp_sync's storage, hash-lookup,
+chunk, merge or lock code changes, change `erp_core.py` the same way, or the two writers will disagree about `erp_raw`.
+Only `AdlsStorage` differs: it takes its credential from the caller.
 
 ### Databricks
 

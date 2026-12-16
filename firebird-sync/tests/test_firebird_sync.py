@@ -17,8 +17,8 @@ import fb_map
 import fb_source
 import firebird_sync as fs
 
-es = fs.es
-CAT = es.load_catalog()
+ec = fs.ec
+CAT = ec.load_catalog()
 MAP = fb_map.load_map(os.path.join(HERE, "..", "firebird_map.json"), CAT)
 DB = r"C:\Test\Company\TEST.FDB"  # not the real path
 EPOCH = dt.datetime(1970, 1, 1)
@@ -70,7 +70,7 @@ class FakeCon:
         self.w.open -= 1
 
 
-class GuardedStorage(es.LocalStorage):
+class GuardedStorage(ec.LocalStorage):
     """Fails the test if anything touches Azure while a Firebird connection is open."""
 
     def __init__(self, root, world):
@@ -125,7 +125,7 @@ class World:
         return fs.run_table(mode, self.t, self.src, self.st, c, self.ecfg)
 
     def table(self, name="salesorder"):
-        return es.read_parquet(self.st, f"erp_raw/{name}.parquet").to_pylist()
+        return ec.read_parquet(self.st, f"erp_raw/{name}.parquet").to_pylist()
 
 
 def key_rows(rows, col="dockey"):
@@ -228,15 +228,15 @@ def check_failed_merge():
     before = w.st.read("erp_raw/_state/salesorder.json")
     w.now += dt.timedelta(minutes=5)
     w.db.execute("UPDATE SL_SO SET DOCNO='CHANGED', LASTMODIFIED=? WHERE DOCKEY=1", (w.marker(w.now) - 10,))
-    real = es.merge
-    es.merge = lambda *a, **k: (_ for _ in ()).throw(OSError("azure went away"))
+    real = ec.merge
+    ec.merge = lambda *a, **k: (_ for _ in ()).throw(OSError("azure went away"))
     try:
         w.run("incremental")
         raise SystemExit("the failed merge was not raised")
     except OSError:
         pass
     finally:
-        es.merge = real
+        ec.merge = real
     assert w.st.read("erp_raw/_state/salesorder.json") == before, "the state moved although the merge failed"
     assert not w.st.exists("erp_raw/_staging/salesorder/RUNNING"), "the lock was not released"
     r = w.run("incremental")  # the staged chunk is picked up again; nothing is lost
@@ -266,7 +266,7 @@ def check_deletes_and_locks():
     assert 4 not in key_rows(w.table("salesorder_sdsdocdetail"), "dockey"), "the lines of a deleted header stay"
     w.db.execute("DELETE FROM SL_SO WHERE DOCKEY IN (1,2,3,5)")  # an incremental never deletes
     assert w.run("incremental")["deleted"] == 0 and len(w.table()) == 4
-    es.take_lock(w.st, w.ecfg, "salesorder")  # another run is working: skipped, not failed
+    ec.take_lock(w.st, w.ecfg, "salesorder")  # another run is working: skipped, not failed
     assert w.run("incremental") is None
     try:
         World().run("incremental")
@@ -341,35 +341,6 @@ def check_command():
     print("commands OK: full refused until missing columns are accepted, VERIFY tables refused, ALL skips tables without a full load")
 
 
-def check_one_writer():
-    """erp_sync.py and the web form refuse a table filled from Firebird, by whatever path the settings arrive.
-    No Azure or ERP access happens: they stop before it."""
-    import app
-    import customer
-
-    assert customer.firebird_tables(es.SETTINGS) == []
-    customer.CUSTOMERS["ninamaju"]["firebird_tables"] = ["salesorder"]
-    try:
-        form = app.clean("erp_sync", {"mode": "sync", "modules": "salesorder,customer", "tasks": 1})  # the form's own path
-        assert "firebird_tables" not in form, "the list must not be a form setting"
-        try:
-            es.main(form)
-            raise SystemExit("erp_sync synced a table that firebird-sync fills")
-        except SystemExit as e:
-            assert "salesorder" in str(e) and "Firebird" in str(e), e
-        assert "salesorder" not in app.tables("ALL") and "customer" in app.tables("ALL")
-        try:
-            app.tables("salesorder")
-            raise SystemExit("the web form accepted a Firebird table")
-        except ValueError as e:
-            assert "Firebird" in str(e)
-        other = {**es.SETTINGS, "base_path": "somewhere_else"}  # a different folder is not affected
-        assert customer.firebird_tables(other) == []
-    finally:
-        customer.CUSTOMERS["ninamaju"]["firebird_tables"] = []
-    print("one writer OK: the form's single-task path, erp_sync and ALL all respect customer.py's list")
-
-
 def check_no_marker_incremental():
     """A table without a marker is read in full on every incremental tick, but only reconcile may delete."""
     w = World()
@@ -382,11 +353,11 @@ def check_no_marker_incremental():
     w.db.execute("DELETE FROM AREA WHERE CODE='A2'")
     w.db.execute("UPDATE AREA SET DESCRIPTION='uno' WHERE CODE='A1'")
     r = run("incremental", deleteGuardPct=10)
-    rows = {x["code"]: x["description"] for x in es.read_parquet(w.st, "erp_raw/area.parquet").to_pylist()}
+    rows = {x["code"]: x["description"] for x in ec.read_parquet(w.st, "erp_raw/area.parquet").to_pylist()}
     assert r["updated"] == 1 and r["deleted"] == 0 and rows == {"A1": "uno", "A2": "two", "A3": "three"}, (r, rows)
     last_full = json.loads(w.st.read("erp_raw/_state/area.json"))["last_full"]
     assert run("reconcile", deleteGuardPct=10)["deleted"] == 1
-    assert sorted(x["code"] for x in es.read_parquet(w.st, "erp_raw/area.parquet").to_pylist()) == ["A1", "A3"]
+    assert sorted(x["code"] for x in ec.read_parquet(w.st, "erp_raw/area.parquet").to_pylist()) == ["A1", "A3"]
     assert json.loads(w.st.read("erp_raw/_state/area.json"))["last_full"] >= last_full
     for path in ("erp_raw", "/firebird_pilot/x", "Firebird_Pilot"):
         cfg = os.path.join(tempfile.mkdtemp(), "site.json")
@@ -410,5 +381,4 @@ if __name__ == "__main__":
     check_safeguards()
     check_command()
     check_no_marker_incremental()
-    check_one_writer()
     print("\nfirebird-sync tests OK")
