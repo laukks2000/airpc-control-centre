@@ -244,7 +244,8 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
+    "changed": {"const": "false"},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": false}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -312,7 +313,8 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
+    "changed": {"const": "false"},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": false}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -469,6 +471,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
@@ -491,6 +494,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
@@ -622,6 +626,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
@@ -649,7 +654,7 @@
    },
    "marker": null,
    "resolve": {
-    "changed": {"drop": true},
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}},
     "companyitemcode": {"carry": true, "verify": true}
    }

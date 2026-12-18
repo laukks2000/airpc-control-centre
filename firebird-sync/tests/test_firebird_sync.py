@@ -402,7 +402,7 @@ def check_resolve_rules():
     cols = [c["name"].upper() for c in CAT["salesorder"]["children"]["sdsdocdetail"]["columns"]]
     line = MAP["salesorder_sdsdocdetail"]
     rep = fb_map.report_one(line, [c for c in cols if c not in ("AMOUNTWITHTAX", "COMPANYITEMCODE")])
-    assert rep["missing"] == [] and rep["resolved"] == {"amountwithtax": "derive", "changed": "drop", "companyitemcode": "carry"} and rep["verify"] == ["companyitemcode"]  # amountwithtax is verified on salesorder
+    assert rep["missing"] == [] and rep["resolved"] == {"amountwithtax": "derive", "changed": "const", "companyitemcode": "carry"} and rep["verify"] == ["companyitemcode"]  # amountwithtax is verified on salesorder
     assert not fb_map.gate(MAP, {"salesorder_sdsdocdetail": rep}, ["salesorder_sdsdocdetail"], set())
     bare = fb_map.report_one({**line, "resolve": {}, "unwritten": frozenset()}, [c for c in cols if c != "AMOUNTWITHTAX"])
     assert bare["missing"] == ["amountwithtax"] and fb_map.gate(MAP, {"salesorder_sdsdocdetail": bare}, ["salesorder_sdsdocdetail"], set())

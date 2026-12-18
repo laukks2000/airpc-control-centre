@@ -101,7 +101,9 @@ def check_gate():
     assert not fb_map.gate(MAP, {t: bare}, [t], {t}), "--accept-missing stays an override"
     pend = {(c, tuple(tabs)) for c, _, _, tabs in fb_map.pending_rules(MAP)}
     assert ("geocoordinate", ("customer_sdsbranch", "supplier_sdsbranch")) in pend
-    assert ("amountwithtax", tuple(sorted(n for n, x in MAP.items() if x["resolve"].get("amountwithtax", {}).get("verify")))) in pend
+    todo = {n for n, x in MAP.items() if x["resolve"].get("amountwithtax", {}).get("verify")}  # still verify; the rule text differs per null_if_zero
+    assert {n for c, tabs in pend if c == "amountwithtax" for n in tabs} == todo
+    assert ("amountwithtax", ("deliveryorder_sdsdocdetail", "goodsreceived_sdsdocdetail")) in pend, "null_if_zero false is its own group"
     print("gate OK: resolved column passes, unresolved blocks, --accept-missing overrides; --check-map lists the rules to verify")
 
 
@@ -374,7 +376,8 @@ def check_null_if_zero_and_changed():
         t["salesorder_sdsdocdetail"]["resolve"]["changed"] = {"carry": True}  # a rule on `changed` of a line table (value known only after step 3)
 
     m = T.custom_map(edit)
-    other = next(n for n, e in m.items() if n != "salesorder_sdsdocdetail" and e["kind"] == "line" and "amountwithtax" in e["resolve"])
+    other = next(n for n, e in m.items() if n != "salesorder_sdsdocdetail" and e["kind"] == "line"
+                 and e["resolve"].get("amountwithtax", {}).get("derive", {}).get("null_if_zero"))
     here, there = m["salesorder_sdsdocdetail"]["resolve"]["amountwithtax"], m[other]["resolve"]["amountwithtax"]
     row = {"amount": D(0), "taxamt": D(0)}
     assert fb_map.derive(here["derive"], row) == 0 and fb_map.derive(there["derive"], row) is None, "each table keeps its own setting"
@@ -393,6 +396,55 @@ def check_null_if_zero_and_changed():
     print("rules OK: null_if_zero is each table's own setting; `changed` takes carry/api/drop on a line table")
 
 
+# ---------------------------------------------------------------- 7. const: a constant string for a column Firebird does not have
+def check_const_rule():
+    w = T.World()
+    w.run("full")
+    lines, heads = w.table("salesorder_sdsdocdetail"), w.table()
+    assert len(lines) == 10 and {x["changed"] for x in lines} == {"false"}, "every line carries the constant"
+    assert all("changed" not in h for h in heads), "the header's `changed` is a drop: not written at all"
+    schema = ec.read_parquet(w.st, "erp_raw/salesorder_sdsdocdetail.parquet").schema
+    assert str(schema.field("changed").type) == "string", "an extra column is a STRING, placed by merge() like any extra API field"
+
+    # the constant is part of the row hash: another value, another hash (the header's hash covers its lines)
+    def other(t):
+        t["salesorder_sdsdocdetail"]["resolve"]["changed"] = {"const": "true"}
+
+    w2 = T.World(tmap=T.custom_map(other))
+    w2.run("full")
+    assert {x["changed"] for x in w2.table("salesorder_sdsdocdetail")} == {"true"}
+    assert {x["_row_hash"] for x in heads}.isdisjoint({x["_row_hash"] for x in w2.table()}), "const is not in the hash"
+    # same constant, same hash
+    w3 = T.World()
+    w3.run("full")
+    assert [x["_row_hash"] for x in w3.table()] == [x["_row_hash"] for x in heads]
+
+    # the real map: the six line tables carry it, salesorder's header drops it; null_if_zero as asked for each
+    consts = sorted(n for n, e in MAP.items() if e["resolve"].get("changed", {}).get("kind") == "const")
+    assert consts == sorted(f"{n}_sdsdocdetail" for n in ("salesorder", "salesinvoice", "deliveryorder", "purchaseorder", "purchaseinvoice", "goodsreceived")), consts
+    assert MAP["salesorder"]["resolve"]["changed"]["kind"] == "drop"
+    nz = {n: MAP[f"{n}_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"].get("null_if_zero", False)
+          for n in ("salesorder", "salesinvoice", "purchaseorder", "purchaseinvoice", "deliveryorder", "goodsreceived")}
+    assert nz == {"salesorder": True, "salesinvoice": True, "purchaseorder": True, "purchaseinvoice": True, "deliveryorder": False, "goodsreceived": False}, nz
+    zero = {"amount": D(0), "taxamt": D(0)}
+    assert fb_map.derive(MAP["deliveryorder_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"], zero) == 0, "false: a result of 0 is written as 0"
+    assert fb_map.derive(MAP["salesinvoice_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"], zero) is None
+    assert all(e["resolve"]["amountwithtax"]["derive"].get("null_if_zero") is True for n, e in MAP.items()
+               if n.endswith("_sdsdocdetail") and n not in ("deliveryorder_sdsdocdetail", "goodsreceived_sdsdocdetail") and "amountwithtax" in e["resolve"]), "others unchanged"
+
+    # validation: a constant is a string
+    def bad(t):
+        t["salesorder_sdsdocdetail"]["resolve"]["changed"] = {"const": False}
+
+    try:
+        T.custom_map(bad)
+    except fb_map.MapError as ex:
+        assert "const must be a string" in str(ex), ex
+    else:
+        raise AssertionError("a non-string const must be refused")
+    print("const OK: written on every line row and in the hash; the header's drop writes no column; null_if_zero true/false per table")
+
+
 if __name__ == "__main__":
     check_drop_and_concat()
     check_gate()
@@ -401,4 +453,5 @@ if __name__ == "__main__":
     check_compare_full()
     check_compare_verdict()
     check_null_if_zero_and_changed()
+    check_const_rule()
     print("\nresolve tools tests OK")

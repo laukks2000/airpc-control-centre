@@ -209,10 +209,12 @@ def read_page(src, t, fetch):
 
 
 def resolve_row(t, tname, entry, row, raw, lk, bad):
-    """Fill the columns that have a derive or lookup rule (they are not read from Firebird)."""
+    """Fill the columns that have a derive, lookup or const rule (they are not read from Firebird)."""
     for col, r in entry["resolve"].items():
         typ = t.types[tname].get(col)
-        if r["kind"] == "derive":
+        if r["kind"] == "const":  # a column the catalog may not list: it joins the file as STRING, like any extra API field
+            row[col] = ec.convert(r["const"], typ or "STRING")
+        elif r["kind"] == "derive":
             try:
                 seen = {**{h: raw.get(h) for h in entry["hidden"]}, **row}  # a dropped Firebird column is read, never written
                 row[col] = ec.convert(fb_map.derive(r["derive"], seen), typ)

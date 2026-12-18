@@ -102,6 +102,7 @@ Per table, `"resolve": {"<erp_raw column>": rule}`; exactly one rule per column:
 | `{"derive": {"op": "add", "args": [...], "null_if_zero": true}}` | as above; a result of 0 becomes NULL (the API sends NULL for an empty line). add/sub/mul only |
 | `{"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}}` | text join, numbers as plain digits, CHAR padding removed; any NULL input → NULL. `sep` defaults to "" |
 | `{"lookup": {"firebird_table": T, "match": {"T_COL": "erp_col"}, "value": "T_COL"}}` | read in the same snapshot with an IN list per page (never `SY_*`/`REG*`). One match = the value; none or several = NULL, counted in the run's warnings. In the hash |
+| `{"const": "false"}` | a constant string on every row, for a column Firebird does not have (it may be absent from `erp_catalog.json`: it joins the file as a STRING like any extra API field). In the hash. Used for `changed` on the lines of salesorder, salesinvoice, deliveryorder, purchaseorder, purchaseinvoice and goodsreceived; the salesorder header keeps `changed` as a `drop` (not written) |
 | `{"api": true}` | filled by the API top-up. Not written, not in the hash; Databricks never overwrites it from Firebird rows |
 | `{"carry": true}` | not written; Databricks keeps the stored value. Reported as unresolved |
 

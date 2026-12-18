@@ -11,7 +11,7 @@ IDENT = re.compile(r"[A-Z][A-Z0-9_$]{0,30}")  # Firebird names: upper case, as t
 LOWER = re.compile(r"[a-z][a-z0-9_]{0,63}")  # erp_raw column names
 NEVER = {"SY_USER", "SY_PASSKEY", "SY_TOKEN", "SY_SESSION", "REGUSER", "USERS_RIGHT"}  # users, passwords, tokens
 KINDS = ("header", "master", "line")
-RULES = ("drop", "derive", "lookup", "api", "carry")  # what to do with an erp_raw column Firebird does not have
+RULES = ("drop", "derive", "lookup", "api", "carry", "const")  # what to do with an erp_raw column Firebird does not have
 OPS = {"add", "sub", "mul", "coalesce", "concat"}  # concat also takes "sep"
 UNWRITTEN = ("drop", "api", "carry")  # never written by a Firebird run, so never in the row hash
 
@@ -56,6 +56,8 @@ def _rule(col, r, cols, bad):
         for a in v["args"]:
             if isinstance(a, bool) or not (isinstance(a, (int, float)) or (isinstance(a, str) and a in cols and a != col)):
                 bad(f"resolve.{col}.derive: {a!r} is neither a column of this table nor a number")
+    if k == "const" and not isinstance(v, str):
+        bad(f"resolve.{col}.const must be a string, written as it is on every row (e.g. {{\"const\": \"false\"}})")
     if k == "lookup":
         m = v.get("match") if isinstance(v, dict) else None
         ok = isinstance(m, dict) and m and set(v) == {"firebird_table", "match", "value"}
@@ -76,7 +78,7 @@ def _resolve(e, cols, inputs, bad):
         if not LOWER.fullmatch(col) or col.startswith("_") or col in protected:
             bad(f"resolve.{col}: not a plain column name (or it is the key or parent column)")
         out[col] = _rule(col, r, cols | inputs, bad)
-        if out[col]["kind"] in ("derive", "lookup") and col not in cols:  # needs the catalog's type
+        if out[col]["kind"] in ("derive", "lookup") and col not in cols:  # needs the catalog's type (a const may add a column)
             bad(f"resolve.{col}: derive and lookup fill a column of erp_catalog.json; {col} is not one")
     for col, r in out.items():  # a rule may read plain columns only, not another rule's result
         refs = (r["derive"]["args"] if r["kind"] == "derive" else r["lookup"]["match"].values() if r["kind"] == "lookup" else [])
@@ -237,6 +239,7 @@ def derive(rule, row):
 NEEDS = {"derive": "run verify_rules.py: the rule must match the API file on every sampled row (then remove \"verify\")",
          "carry": "no Firebird source known: the stored value is kept and new keys stay NULL. Ask the DBA/ERP vendor, or accept",
          "api": "filled by the API top-up; check one document with api_sample.py",
+         "const": "compare with the API file (compare_full.py) before removing \"verify\"",
          "lookup": "compare with the API file (compare_full.py) before removing \"verify\"",
          "drop": "confirm the column is not needed"}
 
@@ -248,7 +251,7 @@ def pending_rules(tmap):
         for col, r in e["resolve"].items():
             if r["verify"]:
                 k = r["kind"]
-                text = k + (" " + json.dumps(r[k], separators=(",", ":")) if k in ("derive", "lookup") else "")
+                text = k + (" " + json.dumps(r[k], separators=(",", ":")) if k in ("derive", "lookup", "const") else "")
                 groups.setdefault((col, text, NEEDS[k]), []).append(name)
     return [(c, t, n, sorted(v)) for (c, t, n), v in sorted(groups.items())]
 
