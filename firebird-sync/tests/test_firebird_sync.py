@@ -402,7 +402,7 @@ def check_resolve_rules():
     cols = [c["name"].upper() for c in CAT["salesorder"]["children"]["sdsdocdetail"]["columns"]]
     line = MAP["salesorder_sdsdocdetail"]
     rep = fb_map.report_one(line, [c for c in cols if c not in ("AMOUNTWITHTAX", "COMPANYITEMCODE")])
-    assert rep["missing"] == [] and rep["resolved"] == {"amountwithtax": "derive", "changed": "drop", "companyitemcode": "carry"} and rep["verify"] == ["amountwithtax", "companyitemcode"]
+    assert rep["missing"] == [] and rep["resolved"] == {"amountwithtax": "derive", "changed": "drop", "companyitemcode": "carry"} and rep["verify"] == ["companyitemcode"]  # amountwithtax is verified on salesorder
     assert not fb_map.gate(MAP, {"salesorder_sdsdocdetail": rep}, ["salesorder_sdsdocdetail"], set())
     bare = fb_map.report_one({**line, "resolve": {}, "unwritten": frozenset()}, [c for c in cols if c != "AMOUNTWITHTAX"])
     assert bare["missing"] == ["amountwithtax"] and fb_map.gate(MAP, {"salesorder_sdsdocdetail": bare}, ["salesorder_sdsdocdetail"], set())
@@ -413,8 +413,18 @@ def check_resolve_rules():
     assert d({"op": "add", "args": ["a", "b"]}, {"a": D("1.5"), "b": D("2")}) == D("3.5") and d({"op": "add", "args": ["a", "b"]}, {"a": D(1), "b": None}) is None
     assert d({"op": "mul", "args": ["a", 2]}, {"a": D("1.25")}) == D("2.5") and d({"op": "sub", "args": ["a", "b"]}, {"a": D(5), "b": D(2)}) == D(3)
     assert d({"op": "coalesce", "args": ["a", "b", 0]}, {"a": None, "b": D(7)}) == D(7)
+    # null_if_zero: only the result 0 becomes NULL; NULL in stays NULL
+    nz = {"op": "add", "args": ["a", "b"], "null_if_zero": True}
+    assert d(nz, {"a": D(0), "b": D(0)}) is None and d(nz, {"a": D(5), "b": D(-5)}) is None and d(nz, {"a": D(1), "b": D(2)}) == D(3)
+    assert d(nz, {"a": None, "b": D(1)}) is None and d({"op": "add", "args": ["a", "b"]}, {"a": D(0), "b": D(0)}) == D(0), "0 stays 0 without the option"
+    res = MAP["salesorder_sdsdocdetail"]["resolve"]["amountwithtax"]
+    assert res["derive"].get("null_if_zero") and not res["verify"], "verified on salesorder: no verify flag"
+    others = [t for t, e in MAP.items() if t != "salesorder_sdsdocdetail" and "amountwithtax" in e["resolve"]]
+    assert len(others) == 19 and all(MAP[t]["resolve"]["amountwithtax"]["verify"] for t in others), "the other 19 stay to be verified"
     # bad rules are refused when the map loads
-    bads = {"eval op": {"derive": {"op": "eval", "args": ["a", "b"]}}, "unknown arg": {"derive": {"op": "add", "args": ["amount", "no_such"]}},
+    bads = {"null_if_zero on a concat": {"derive": {"op": "concat", "args": ["amount", "taxamt"], "null_if_zero": True}},
+            "null_if_zero not a bool": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": "yes"}},
+            "eval op": {"derive": {"op": "eval", "args": ["a", "b"]}}, "unknown arg": {"derive": {"op": "add", "args": ["amount", "no_such"]}},
             "two kinds": {"drop": True, "carry": True}, "drop false": {"drop": False},
             "lookup of REG*": {"lookup": {"firebird_table": "REGSTUFF", "match": {"CODE": "agent"}, "value": "X"}},
             "lookup of SY_*": {"lookup": {"firebird_table": "SY_ANY", "match": {"CODE": "agent"}, "value": "X"}},
@@ -640,6 +650,7 @@ def check_fidelity():
     for k, (a, b, c) in {1: ("58587\t", "TEL: 1\n", "pad   "), 2: ("x \t ", "a\n  ", "  lead")}.items():
         w.db.execute("UPDATE SL_SO SET DOCNOEX=?, ADDRESS4=?, ADDRESS3=? WHERE DOCKEY=?", (a, b, c, k))
     w.db.execute("UPDATE SL_SODTL SET DESCRIPTION3=? WHERE DTLKEY=11", (rtf,))  # 12 stays NULL
+    w.db.execute("UPDATE SL_SODTL SET AMOUNT='0', TAXAMT='0' WHERE DTLKEY=12")  # an empty line: the API has NULL, not 0
     w.run("full")
     heads = {x["dockey"]: x for x in w.table()}
     assert (heads[1]["docnoex"], heads[1]["address4"], heads[1]["address3"]) == ("58587\t", "TEL: 1\n", "pad"), heads[1]
@@ -648,6 +659,7 @@ def check_fidelity():
     assert lines[11]["description3"] == base64.b64encode(rtf).decode() == "e1xydGYxXGFuc2kgaGkNCn0NCgA=", lines[11]["description3"]
     assert base64.b64decode(lines[11]["description3"]) == rtf and rtf.endswith(b"\x00"), "the trailing NUL must survive"
     assert lines[12]["description3"] is None, "a NULL blob stays NULL"
+    assert str(lines[11]["amountwithtax"]) == "106.0000000000" and lines[12]["amountwithtax"] is None, "null_if_zero: 0 -> NULL, 106 stays"
     # the hash sees the same values: nothing changed -> unchanged; a trailing tab added -> one update
     assert w.run("full")["unchanged"] == 5
     w.db.execute("UPDATE SL_SO SET DOCNOEX='58587' WHERE DOCKEY=1")

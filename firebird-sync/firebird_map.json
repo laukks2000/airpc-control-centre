@@ -84,7 +84,7 @@
    "marker": null,
    "verify": true,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -106,7 +106,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -204,7 +204,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true}
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true}
    }
   },
   "customerinvoice": {
@@ -224,7 +224,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true}
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true}
    }
   },
   "deliveryorder": {
@@ -244,7 +244,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -268,7 +268,7 @@
    "marker": null,
    "verify": true,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
   },
@@ -291,7 +291,7 @@
    "marker": null,
    "verify": true,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
   },
@@ -312,7 +312,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -424,7 +424,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
   },
@@ -447,7 +447,7 @@
    "marker": null,
    "verify": true,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -469,7 +469,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -491,7 +491,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
   },
@@ -514,7 +514,7 @@
    "marker": null,
    "verify": true,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
   },
@@ -535,7 +535,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -557,7 +557,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
   },
@@ -578,7 +578,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -600,7 +600,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -622,7 +622,7 @@
    },
    "marker": null,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
    }
@@ -650,7 +650,7 @@
    "marker": null,
    "resolve": {
     "changed": {"drop": true},
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}},
     "companyitemcode": {"carry": true, "verify": true}
    }
   },
@@ -673,7 +673,7 @@
    "marker": null,
    "verify": true,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
   },

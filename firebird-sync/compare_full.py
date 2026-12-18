@@ -6,6 +6,10 @@ side only, column order, type differences, and per column how many rows differ. 
 The columns that have a carry, api or drop rule in the map are not compared: they are listed with how many are NULL on the
 trial side. PASS only if columns, order, types, keys and every other value match.
 
+  --api-null-ok COL,COL   for these columns a row whose API value is NULL is not compared (reported as "API NULL (legacy
+                          import)"); a row where the API has a value must match exactly
+Per differing column it also counts how many of those rows have a changed updatecount (edited since the API pull: not a bug).
+
   uv run --with pyarrow --with azure-identity --with azure-storage-file-datalake python compare_full.py --config site.json \\
       --api erp_raw --trial erp_raw_trial --tables salesorder,salesorder_sdsdocdetail
   uv run --with pyarrow python compare_full.py --local <folder holding both> ...             (no Azure)
@@ -23,7 +27,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import readonly_io
 
-NOT_COMPARED = ("_row_hash", "_synced_at", "_run_id")  # differ by construction (hash recipe, time)
+NOT_COMPARED = ("_row_hash", "_synced_at", "_run_id")  # differ by construction (hash recipe, time): a type difference here is a note
 SKIPPED = ("carry", "api", "drop")  # rules whose column a Firebird run does not write
 
 
@@ -35,7 +39,7 @@ def differing(x, y):
     return pc.or_(pc.fill_null(pc.not_equal(x, y), False), one_null)
 
 
-def compare(name, entry, api, trial, say):
+def compare(name, entry, api, trial, say, null_ok=()):
     """Returns (csv rows, reasons it is not a PASS)."""
     key = entry["key"]
     rules = {c: r["kind"] for c, r in entry["resolve"].items() if r["kind"] in SKIPPED}
@@ -59,7 +63,10 @@ def compare(name, entry, api, trial, say):
     common = [c for c in a_cols if c in t_cols]
     for c in common:
         ta, tt = str(api.schema.field(c).type), str(trial.schema.field(c).type)
-        if ta != tt and c not in rules:
+        if ta != tt and c in NOT_COMPARED:  # e.g. _synced_at timestamp[ns] vs timestamp[us, tz=UTC]: written differently, not a defect
+            rows.append({"column": c, "kind": "note", "api_type": ta, "trial_type": tt, "note": "type differs, not compared"})
+            say(f"   note: {c} is {ta} in the API file and {tt} in the trial (not compared)")
+        elif ta != tt and c not in rules:
             why.append(f"type of {c}: API {ta}, trial {tt}")
             rows.append({"column": c, "kind": "type", "api_type": ta, "trial_type": tt})
     if key not in common:
@@ -77,19 +84,29 @@ def compare(name, entry, api, trial, say):
     joined = api.select([key, *cols]).join(
         trial.select([key, *cols]).rename_columns([key, *(f"t__{c}" for c in cols)]), keys=key, join_type="inner")
     say(f"   joined on {key}: {joined.num_rows:,} rows in both")
+    edited = differing(joined["updatecount"], joined["t__updatecount"]) if "updatecount" in cols else None
     for c in cols:
         try:
             bad = differing(joined[c], joined[f"t__{c}"])
+            legacy = 0
+            if c in null_ok:  # the API never had a value here: nothing to compare
+                api_null = pc.is_null(joined[c])
+                legacy = pc.sum(api_null.cast(pa.int64())).as_py() or 0
+                bad = pc.and_(bad, pc.invert(api_null))
+                rows.append({"column": c, "kind": "api_null", "api_null": legacy, "note": "API NULL (legacy import), not compared"})
+                say(f"   {c}: API NULL (legacy import), {legacy:,} rows")
         except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
             rows.append({"column": c, "kind": "compared", "rows_differ": joined.num_rows, "note": "types cannot be compared"})
             why.append(f"{c}: types cannot be compared")
             continue
         n = pc.sum(bad.cast(pa.int64())).as_py() or 0
-        rows.append({"column": c, "kind": "compared", "rows_differ": n})
+        moved = None if edited is None or c == "updatecount" else pc.sum(pc.and_(bad, edited).cast(pa.int64())).as_py() or 0
+        rows.append({"column": c, "kind": "compared", "rows_differ": n, "updatecount_changed": "" if moved is None else moved})
         if n:
             why.append(f"{c}: {n:,} rows differ")
             ex = joined.filter(bad).slice(0, 3).select([key, c, f"t__{c}"]).to_pylist()
-            say(f"   {c}: {n:,} differ, e.g. " + "; ".join(f"{key}={r[key]} API {r[c]!r} trial {r[f't__{c}']!r}" for r in ex))
+            said = "" if moved is None else f" ({moved:,} of them with a changed updatecount: edited since the API pull)"
+            say(f"   {c}: {n:,} differ{said}, e.g. " + "; ".join(f"{key}={r[key]} API {r[c]!r} trial {r[f't__{c}']!r}" for r in ex))
     for c, kind in sorted(rules.items()):
         nulls = trial[c].null_count if c in t_cols else trial.num_rows
         rows.append({"column": c, "kind": f"rule: {kind}", "trial_null": nulls, "note": "column absent in the trial" if c not in t_cols else ""})
@@ -103,6 +120,7 @@ def run(a, storage, say=print):
     tmap = fb_map.load_map(a.map, catalog)
     say(f"command: {readonly_io.command_line()}\n")
     out = {}
+    null_ok = {x.strip() for x in (getattr(a, "api_null_ok", "") or "").split(",") if x.strip()}
     for name in [x.strip() for x in a.tables.split(",") if x.strip()]:
         if name not in tmap or not tmap[name]["key"]:
             out[name] = ["not a mapped table with a key"]
@@ -113,10 +131,10 @@ def run(a, storage, say=print):
             out[name] = [f"no file {a.api if api is None else a.trial}/{name}.parquet"]
             say(f"{name}: {out[name][0]}")
             continue
-        rows, why = compare(name, tmap[name], api, trial, say)
+        rows, why = compare(name, tmap[name], api, trial, say, null_ok)
         path = f"compare_{name}.csv"
         with open(path, "w", newline="") as f:
-            w = csv.DictWriter(f, ["column", "kind", "api_type", "trial_type", "rows_differ", "trial_null", "note"])
+            w = csv.DictWriter(f, ["column", "kind", "api_type", "trial_type", "rows_differ", "updatecount_changed", "api_null", "trial_null", "note"])
             w.writeheader()
             w.writerows(rows)
         out[name] = why
@@ -131,6 +149,8 @@ def main(argv=None):
     p.add_argument("--api", default="erp_raw", help="folder of the API-written files (default erp_raw)")
     p.add_argument("--trial", required=True, help="folder of the trial output, e.g. erp_raw_trial")
     p.add_argument("--tables", default="salesorder,salesorder_sdsdocdetail")
+    p.add_argument("--api-null-ok", default="", metavar="COLUMN[,COLUMN]",
+                   help="columns whose NULLs on the API side are legacy: those rows are counted, not compared")
     a = p.parse_args(argv)
     return 0 if not any(run(a, readonly_io.open_storage(a)).values()) else 1
 

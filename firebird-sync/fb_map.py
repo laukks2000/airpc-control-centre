@@ -48,8 +48,9 @@ def _rule(col, r, cols, bad):
     if k == "derive":
         ok = isinstance(v, dict) and v.get("op") in OPS and isinstance(v.get("args"), list)
         ok = ok and len(v["args"]) >= (1 if v["op"] == "coalesce" else 2)
-        ok = ok and set(v) == {"op", "args"} | ({"sep"} & set(v) if v["op"] == "concat" else set())
-        ok = ok and isinstance(v.get("sep", ""), str)
+        ok = ok and set(v) <= {"op", "args", "null_if_zero"} | ({"sep"} if v["op"] == "concat" else set())
+        ok = ok and isinstance(v.get("sep", ""), str) and isinstance(v.get("null_if_zero", False), bool)
+        ok = ok and not (v.get("null_if_zero") and v["op"] in ("concat", "coalesce"))
         if not ok:
             bad(f"resolve.{col}.derive must be {{op: one of {sorted(OPS)}, args: [column or number, ...]}} (concat: + optional sep)")
         for a in v["args"]:
@@ -230,7 +231,7 @@ def derive(rule, row):
         for v in vals[1:]:
             v = decimal.Decimal(str(v))
             acc = acc + v if rule["op"] == "add" else acc - v if rule["op"] == "sub" else acc * v
-        return acc
+        return None if rule.get("null_if_zero") and acc == 0 else acc  # the API sends NULL, not 0, for an empty line
 
 
 NEEDS = {"derive": "run verify_rules.py: the rule must match the API file on every sampled row (then remove \"verify\")",

@@ -99,6 +99,7 @@ Per table, `"resolve": {"<erp_raw column>": rule}`; exactly one rule per column:
 |---|---|
 | `{"drop": true}` | not written |
 | `{"derive": {"op": "add"\|"sub"\|"mul"\|"coalesce", "args": ["col", 2, ...]}}` | computed from the row's typed values (Decimal; NULL in → NULL out; no eval). In the hash |
+| `{"derive": {"op": "add", "args": [...], "null_if_zero": true}}` | as above; a result of 0 becomes NULL (the API sends NULL for an empty line). add/sub/mul only |
 | `{"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}}` | text join, numbers as plain digits, CHAR padding removed; any NULL input → NULL. `sep` defaults to "" |
 | `{"lookup": {"firebird_table": T, "match": {"T_COL": "erp_col"}, "value": "T_COL"}}` | read in the same snapshot with an IN list per page (never `SY_*`/`REG*`). One match = the value; none or several = NULL, counted in the run's warnings. In the hash |
 | `{"api": true}` | filled by the API top-up. Not written, not in the hash; Databricks never overwrites it from Firebird rows |
@@ -139,6 +140,10 @@ py firebird_sync.py --config site.json full --tables salesorder
 uv run --with pyarrow --with azure-identity --with azure-storage-file-datalake python compare_full.py --config site.json --api erp_raw --trial erp_raw_trial
 #    -> compare_salesorder.csv, compare_salesorder_sdsdocdetail.csv and PASS / FAIL per table
 ```
+
+`compare_full.py --api-null-ok COL,COL` leaves out the rows where the API value is NULL (counted as "API NULL (legacy import)"); rows where
+the API has a value must match exactly. For each differing column it says how many of those rows also have a changed `updatecount` (edited
+since the API pull, not a bug). A `_synced_at` that is `timestamp[ns]` in the API file and `timestamp[us, tz=UTC]` in the trial is a note.
 
 `compare_full.py` joins on `dockey`/`dtlkey` and reports rows per side, keys on one side only, columns only on one side, column order, types,
 and per column how many rows differ (three examples on the console). Columns with a carry/api/drop rule are not compared: they are listed with

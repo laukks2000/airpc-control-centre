@@ -6,6 +6,7 @@ Run:  uv run python firebird-sync/tests/test_resolve_tools.py      (no Firebird,
 
 import argparse
 import csv
+import datetime as dt
 import os
 import sys
 import tempfile
@@ -99,7 +100,7 @@ def check_gate():
     assert not fb_map.gate(MAP, {t: bare}, [t], {t}), "--accept-missing stays an override"
     pend = {(c, tuple(tabs)) for c, _, _, tabs in fb_map.pending_rules(MAP)}
     assert ("geocoordinate", ("customer_sdsbranch", "supplier_sdsbranch")) in pend
-    assert ("amountwithtax", tuple(sorted(n for n, x in MAP.items() if "amountwithtax" in x["resolve"]))) in pend
+    assert ("amountwithtax", tuple(sorted(n for n, x in MAP.items() if x["resolve"].get("amountwithtax", {}).get("verify")))) in pend
     print("gate OK: resolved column passes, unresolved blocks, --accept-missing overrides; --check-map lists the rules to verify")
 
 
@@ -211,6 +212,30 @@ def check_compare_full():
     for name, (bad, expect) in cases.items():
         _, why = compare_full.compare("salesorder", entry, api, bad, lambda *a: None)
         assert any(expect in x for x in why), f"{name}: expected {expect!r}, got {why}"
+    # --api-null-ok: an API NULL is legacy (counted, not compared); an API value must still match
+    legacy_api = table(changed=pa.array(["0"] * 4), docno=pa.array(["A", None, "C", "D"]))
+    said.clear()
+    _, why = compare_full.compare("salesorder", entry, legacy_api, trial, said.append)
+    assert any("docno: 1 rows differ" in x for x in why), "without the option an API NULL against a value differs"
+    rows, why = compare_full.compare("salesorder", entry, legacy_api, trial, said.append, null_ok={"docno"})
+    assert why == [] and any("docno: API NULL (legacy import), 1 rows" in s for s in said)
+    assert [r["api_null"] for r in rows if r["column"] == "docno" and r["kind"] == "api_null"] == [1]
+    wrong = table(changed=pa.array(["0"] * 4), docno=pa.array(["A", None, "X", "D"]))
+    assert any("docno: 1 rows differ" in x for x in compare_full.compare("salesorder", entry, wrong, trial, said.append, null_ok={"docno"})[1])
+    # _synced_at written as timestamp[ns] by the API era and timestamp[us, tz=UTC] now: a note, not a failure
+    ns = pa.array([dt.datetime(2026, 1, 1)] * 4, pa.timestamp("ns"))
+    us = pa.array([dt.datetime(2026, 1, 1, tzinfo=dt.UTC)] * 4, pa.timestamp("us", "UTC"))
+    said.clear()
+    rows, why = compare_full.compare("salesorder", entry, api.append_column("_synced_at", ns), trial.append_column("_synced_at", us), said.append)
+    assert why == [] and any(r["kind"] == "note" and r["column"] == "_synced_at" for r in rows) and any("note: _synced_at" in s for s in said)
+    # per differing column: how many differing rows have a changed updatecount (a real edit since the API pull)
+    uc_api = table(changed=pa.array(["0"] * 4), updatecount=pa.array([1, 1, 1, 1], pa.int64()), docno=pa.array(["A", "B", "C", "D"]))
+    uc_trial = table(docnosetkey=pa.array([None] * 4), updatecount=pa.array([1, 2, 1, 1], pa.int64()), docno=pa.array(["A", "b", "c", "D"]))
+    said.clear()
+    rows, why = compare_full.compare("salesorder", entry, uc_api, uc_trial, said.append)
+    assert any("docno: 2 differ (1 of them with a changed updatecount" in s for s in said), said
+    assert {r["column"]: r["updatecount_changed"] for r in rows if r["kind"] == "compared"}["docno"] == 1
+    assert any("updatecount: 1 rows differ" in x for x in why) and len([s for s in said if "API " in s and "trial " in s]) <= 3, "at most 3 examples"
     # the whole command: files in, compare_<table>.csv out, PASS / FAIL
     st = ec.LocalStorage(tempfile.mkdtemp())
     ec.write_parquet(st, "erp_raw/salesorder.parquet", api)

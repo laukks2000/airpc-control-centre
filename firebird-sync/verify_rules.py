@@ -27,8 +27,8 @@ import readonly_io
 NOT_SIGNED = ("_row_hash", "_synced_at", "_run_id")
 
 
-def _op(op, *args, sep=None):
-    return {"op": op, "args": list(args), **({} if sep is None else {"sep": sep})}
+def _op(op, *args, sep=None, nz=False):
+    return {"op": op, "args": list(args), **({} if sep is None else {"sep": sep}), **({"null_if_zero": True} if nz else {})}
 
 
 def _with_tax(base, other):  # a "with tax" amount: the base plus a tax column, or the base alone, or the other side
@@ -40,7 +40,8 @@ def _with_tax(base, other):  # a "with tax" amount: the base plus a tax column, 
 
 
 CANDIDATES = {
-    "amountwithtax": [("amount+taxamt", _op("add", "amount", "taxamt")), ("amount", _op("coalesce", "amount")),
+    "amountwithtax": [("amount+taxamt", _op("add", "amount", "taxamt")),
+                      ("amount+taxamt, 0 -> NULL", _op("add", "amount", "taxamt", nz=True)), ("amount", _op("coalesce", "amount")),
                       ("localamount+localtaxamt", _op("add", "localamount", "localtaxamt"))],
     "geocoordinate": [(f'"lat{s}long"', _op("concat", "geolat", "geolong", sep=s)) for s in (",", ", ", " ")],
     "localcrwithtax": _with_tax("localcr", "localdr"),
