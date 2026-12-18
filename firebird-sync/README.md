@@ -138,19 +138,33 @@ uv run --with pyarrow --with azure-identity --with azure-storage-file-datalake p
 # 2. trial of one table in a scratch folder: set "erpRawPath": "erp_raw_trial" in site.json (only firebird_pilot is refused), then
 py firebird_sync.py --config site.json full --tables salesorder
 uv run --with pyarrow --with azure-identity --with azure-storage-file-datalake python compare_full.py --config site.json --api erp_raw --trial erp_raw_trial
-#    -> compare_salesorder.csv, compare_salesorder_sdsdocdetail.csv and PASS / FAIL per table
+#    -> compare_salesorder.csv, compare_salesorder_sdsdocdetail.csv and PASS (all explained) / FAIL per table
 ```
 
-`compare_full.py --api-null-ok COL,COL` leaves out the rows where the API value is NULL (counted as "API NULL (legacy import)"); rows where
-the API has a value must match exactly. For each differing column it says how many of those rows also have a changed `updatecount` (edited
-since the API pull, not a bug). A `_synced_at` that is `timestamp[ns]` in the API file and `timestamp[us, tz=UTC]` in the trial is a note.
+`compare_full.py` joins on `dockey`/`dtlkey` and sorts every difference into a class. The verdict is **PASS (all explained)** (exit code 0)
+when UNEXPLAINED is 0, else FAIL (exit code 1):
 
-`compare_full.py` joins on `dockey`/`dtlkey` and reports rows per side, keys on one side only, columns only on one side, column order, types,
-and per column how many rows differ (three examples on the console). Columns with a carry/api/drop rule are not compared: they are listed with
-how many are NULL in the trial. PASS needs identical columns, order, types, keys and values. Keys differ when either side changed after the
-other was written: compare right after both ran. `full --keep-dropped` (trial folders only; erpRawPath must contain "trial") also writes the
-dropped Firebird-only columns so `verify_rules.py --inputs` can read them; such a folder fails `compare_full` on purpose. To adopt a rule: paste the
-JSON `verify_rules.py` prints, then remove `"verify"`.
+| class | meaning |
+|---|---|
+| edited | the header's `updatecount` differs (a line: its header's does): changed in the ERP since the API pull |
+| new | only in the trial (a line: its header is only in the trial) |
+| deleted in source | only in the API file (a line: its header is only in the API file) |
+| printed since the API pull | `printcount` is higher in the trial |
+| API side decoded (legacy import) | the trial holds base64 and its decoded bytes (utf-8, then cp1252) equal the API text |
+| API NULL (legacy import) | `--api-null-ok COL,COL`: these columns are not compared where the API value is NULL |
+| UNEXPLAINED | anything else, e.g. a different value with the same `updatecount`, or a line under an unchanged header |
+
+It also reports columns only on one side, column order and types (these still FAIL), and the first 3 keys of each UNEXPLAINED finding (a line
+shows its header key too). Line tables are explained by their header files, which are read even if only the line table is named. Columns with
+a carry/api/drop rule are not compared: they are listed with how many are NULL in the trial. A `_synced_at` that is `timestamp[ns]` in the API
+file and `timestamp[us, tz=UTC]` in the trial is a note.
+
+Two diagnostics help choose a rule. For every column only the API file has, it prints the NULL count and the 5 most frequent values. For a derive
+column (add/sub/mul) named in `--api-null-ok` it looks at the documents where the API filled at least one value and counts the lines whose result
+is 0, split by API value (NULL or 0) and trial value, then prints `suggested null_if_zero: true/false` (`null_if_zero` is each table's own setting
+on its `amountwithtax` rule). `full --keep-dropped` (trial folders only; erpRawPath must contain "trial") also writes the dropped Firebird-only
+columns so `verify_rules.py --inputs` can read them; such a folder fails `compare_full` on purpose. To adopt a rule: paste the JSON
+`verify_rules.py` prints, then remove `"verify"`.
 
 ## Databricks: `apply_changes` (engine/databricks_load.py)
 

@@ -1,25 +1,32 @@
 """Is a trial output 1:1 with the API file? Offline, read only, run by a person.
 
 Compares erp_raw/<table>.parquet (written by the API sync) with the same file in a trial folder (written by
-`full --tables salesorder` with erpRawPath = erp_raw_trial). Per table: row counts, keys on one side only, columns on one
-side only, column order, type differences, and per column how many rows differ. Joined on the table key (dockey, dtlkey).
-The columns that have a carry, api or drop rule in the map are not compared: they are listed with how many are NULL on the
-trial side. PASS only if columns, order, types, keys and every other value match.
-
-  --api-null-ok COL,COL   for these columns a row whose API value is NULL is not compared (reported as "API NULL (legacy
-                          import)"); a row where the API has a value must match exactly
-Per differing column it also counts how many of those rows have a changed updatecount (edited since the API pull: not a bug).
+`full --tables salesorder` with erpRawPath = erp_raw_trial). Joined on the table key (dockey, dtlkey). Per table: row counts,
+columns on one side only, column order, types, and every difference, which is sorted into one of:
+  edited                     the header's updatecount differs (lines: their header's does): changed in the ERP since the API pull
+  new                        only in the trial (lines: their header is only in the trial)
+  deleted in source          only in the API file (lines: their header is only in the API file)
+  printed since the API pull printcount is higher in the trial
+  API side decoded           the trial holds base64 and its decoded bytes (utf-8, then cp1252) equal the API text (legacy import)
+  API NULL (legacy import)   --api-null-ok COL,COL: the API value is NULL for these columns, not compared
+  UNEXPLAINED                anything else. PASS only when this is 0 (and columns, order and types match); exit code 0 / 1.
+The columns that have a carry, api or drop rule in the map are not compared: they are listed with how many are NULL in the trial.
+For a column only the API file has: its NULL count and the 5 most frequent values, to choose a rule from.
+For a derive rule (add, sub, mul) of a column in --api-null-ok: the lines whose result is 0 in documents the API filled, split
+by API value (NULL / 0) and trial value, with a suggestion for null_if_zero.
 
   uv run --with pyarrow --with azure-identity --with azure-storage-file-datalake python compare_full.py --config site.json \\
       --api erp_raw --trial erp_raw_trial --tables salesorder,salesorder_sdsdocdetail
   uv run --with pyarrow python compare_full.py --local <folder holding both> ...             (no Azure)
 
-Writes compare_<table>.csv. Never writes to Azure. Shown on the console: the first 3 differing keys per column.
+Writes compare_<table>.csv. Never writes to Azure. Row values are shown for the first 3 keys of a finding only.
 """
 
 import argparse
+import base64
 import csv
 import sys
+from collections import Counter
 
 import erp_core as ec
 import fb_map
@@ -29,6 +36,7 @@ import readonly_io
 
 NOT_COMPARED = ("_row_hash", "_synced_at", "_run_id")  # differ by construction (hash recipe, time): a type difference here is a note
 SKIPPED = ("carry", "api", "drop")  # rules whose column a Firebird run does not write
+ZERO_OPS = ("add", "sub", "mul")  # derive ops that can end in 0 (null_if_zero is allowed on these only)
 
 
 def differing(x, y):
@@ -39,8 +47,89 @@ def differing(x, y):
     return pc.or_(pc.fill_null(pc.not_equal(x, y), False), one_null)
 
 
-def compare(name, entry, api, trial, say, null_ok=()):
-    """Returns (csv rows, reasons it is not a PASS)."""
+def count(mask):
+    return pc.sum(mask.cast(pa.int64())).as_py() or 0
+
+
+def member(x, keys):
+    """Boolean array: x is one of `keys` (None = nobody)."""
+    return pa.array([False] * len(x), pa.bool_()) if keys is None else pc.is_in(x, value_set=keys.cast(x.type))
+
+
+def classify(entry, api, trial):
+    """The documents of a header or master table by what happened: {edited, new, deleted} -> Arrow arrays of keys."""
+    key = entry["key"]
+    new = trial.filter(pc.invert(member(trial[key], api[key])))[key]
+    deleted = api.filter(pc.invert(member(api[key], trial[key])))[key]
+    edited = pa.array([], api.schema.field(key).type)
+    if "updatecount" in api.column_names and "updatecount" in trial.column_names:
+        j = api.select([key, "updatecount"]).join(trial.select([key, "updatecount"]).rename_columns([key, "t__uc"]), keys=key, join_type="inner")
+        edited = j.filter(differing(j["updatecount"], j["t__uc"]))[key]
+    return {"edited": edited, "new": new, "deleted": deleted}
+
+
+def decodes_to(text, plain):
+    """The trial's base64 `text` is the API's `plain` text once decoded (utf-8, then cp1252)."""
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except ValueError:
+        return False
+    for enc in ("utf-8", "cp1252"):
+        try:
+            if raw.decode(enc) == plain:
+                return True
+        except UnicodeDecodeError:
+            pass
+    return False
+
+
+def decoded_mask(x, y, bad):
+    """Of the differing rows, those where the trial (y) is the base64 of the API text (x). None if there are none."""
+    if not (pa.types.is_string(x.type) or pa.types.is_large_string(x.type)) or not count(bad):
+        return None
+    idx = pc.indices_nonzero(bad).to_pylist()
+    ok = {i for i, a, t in zip(idx, x.take(idx).to_pylist(), y.take(idx).to_pylist()) if a is not None and t is not None and decodes_to(t, a)}
+    return pa.array([i in ok for i in range(len(bad))], pa.bool_()) if ok else None
+
+
+def top_values(col, n=5):
+    try:
+        vc = [(d["values"], d["counts"]) for d in pc.value_counts(col).to_pylist() if d["values"] is not None]
+    except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
+        return None
+    return sorted(vc, key=lambda x: -x[1])[:n]
+
+
+def state(v):
+    return "NULL" if v is None else "0" if v == 0 else "value"
+
+
+def zero_report(entry, joined, c, say, rows):
+    """null_if_zero for derive column c: among documents with at least one API value, how the lines whose result is 0 look."""
+    rule, ref = entry["resolve"][c]["derive"], entry["parent"]["column"] if entry["kind"] == "line" else entry["key"]
+    if ref not in joined.column_names:
+        return
+    pulled = pc.unique(joined.filter(pc.invert(pc.is_null(joined[c])))[ref])
+    sub = joined.filter(member(joined[ref], pulled))
+    args = [a for a in rule["args"] if isinstance(a, str)]
+    plain, seen = {**rule, "null_if_zero": False}, Counter()
+    for r in sub.select([*args, c, f"t__{c}"]).to_pylist():
+        if fb_map.derive(plain, r) == 0:
+            seen[(state(r[c]), state(r[f"t__{c}"]))] += 1
+    api_null, api_zero = sum(v for (a, _), v in seen.items() if a == "NULL"), sum(v for (a, _), v in seen.items() if a == "0")
+    detail = "; ".join(f"API {a} / trial {t}: {v:,}" for (a, t), v in sorted(seen.items())) or "none"
+    say(f"   {c}: lines with result 0 in {len(pulled):,} documents the API filled: {detail}")
+    if api_null + api_zero == 0:
+        verdict = "no line with result 0 in an API-filled document: no suggestion"
+    else:
+        verdict = f"suggested null_if_zero: {'true' if api_null >= api_zero else 'false'}" + (
+            f" (mixed: API NULL {api_null:,}, API 0 {api_zero:,}: decide by hand)" if api_null and api_zero else "")
+    say(f"   {c}: {verdict} (map now: {rule.get('null_if_zero', False)})")
+    rows.append({"column": c, "kind": "null_if_zero", "note": f"{verdict}; {detail}"})
+
+
+def compare(name, entry, api, trial, say, null_ok=(), parent=None):
+    """Returns (csv rows, reasons it is not a PASS). `parent` = classify() of a line table's header (None: not known)."""
     key = entry["key"]
     rules = {c: r["kind"] for c, r in entry["resolve"].items() if r["kind"] in SKIPPED}
     rows, why = [], []
@@ -50,7 +139,10 @@ def compare(name, entry, api, trial, say, null_ok=()):
     say(f"{name}: API {api.num_rows:,} rows, trial {trial.num_rows:,} rows")
     unexpected_a, unexpected_t = [c for c in only_a if c not in rules], [c for c in only_t if c not in rules]
     for c in only_a:
-        rows.append({"column": c, "kind": "only_api" + (f" (rule: {rules[c]})" if c in rules else "")})
+        top, nulls = top_values(api[c]), api[c].null_count
+        shown = "none" if not top else "; ".join(f"{str(v)[:40]!r} x{n:,}" for v, n in top)
+        rows.append({"column": c, "kind": "only_api" + (f" (rule: {rules[c]})" if c in rules else ""), "api_null": nulls, "note": f"top values: {shown}"})
+        say(f"   {c}: only in the API file{f' (rule: {rules[c]})' if c in rules else ''}; NULL {nulls:,} of {api.num_rows:,}; top values: {shown}")
     for c in only_t:
         rows.append({"column": c, "kind": "only_trial"})
     if unexpected_a:
@@ -74,43 +166,81 @@ def compare(name, entry, api, trial, say, null_ok=()):
     dup = [n for n, t in (("API", api), ("trial", trial)) if t.num_rows != len(pc.unique(t[key]))]
     if dup:
         return rows, why + [f"duplicate keys in: {dup}: values not compared"]
-    only_api_keys = api.filter(pc.invert(pc.is_in(api[key], value_set=trial[key].cast(api.schema.field(key).type)))).num_rows
-    only_trial_keys = trial.filter(pc.invert(pc.is_in(trial[key], value_set=api[key].cast(trial.schema.field(key).type)))).num_rows
-    rows.append({"column": "(keys)", "kind": "summary", "rows_differ": only_api_keys + only_trial_keys,
-                 "note": f"{only_api_keys:,} keys only in the API file, {only_trial_keys:,} only in the trial"})
-    if only_api_keys or only_trial_keys:
-        why.append(f"keys only in one side: {only_api_keys:,} API, {only_trial_keys:,} trial")
+    # what happened to the documents: a header by its own key, a line by its header (dockey)
+    line = entry["kind"] == "line"
+    ref = entry["parent"]["column"] if line else key
+    groups = parent if line else classify(entry, api, trial)
+    known = groups is not None and (line or "updatecount" in common)
+    if line and groups is None:
+        say("   note: the header table could not be read, so no difference of the lines can be explained")
+    gone = api.filter(pc.invert(member(api[key], trial[key])))
+    added = trial.filter(pc.invert(member(trial[key], api[key])))
+    g = {k: (None if groups is None else groups[k]) for k in ("edited", "new", "deleted")}
+    gone_deleted, gone_edited = member(gone[ref], g["deleted"]), member(gone[ref], g["edited"])
+    added_new, added_edited = member(added[ref], g["new"]), member(added[ref], g["edited"])
+    n_deleted, n_new = count(gone_deleted), count(added_new)
+    n_edited = count(pc.and_(pc.invert(gone_deleted), gone_edited)) + count(pc.and_(pc.invert(added_new), added_edited))
+    lost = gone.filter(pc.invert(pc.or_(gone_deleted, gone_edited)))
+    extra = added.filter(pc.invert(pc.or_(added_new, added_edited)))
+    n_lost, n_extra = lost.num_rows, extra.num_rows
+    note = f"{n_deleted:,} deleted in source, {n_new:,} new, {n_edited:,} edited (lines of an edited header), {n_lost:,} + {n_extra:,} UNEXPLAINED"
+    rows.append({"column": "(keys)", "kind": "summary", "rows_differ": n_lost + n_extra, "unexplained": n_lost + n_extra, "note": note})
+    say(f"   keys only on one side: {gone.num_rows:,} in the API file, {added.num_rows:,} in the trial: {note}")
+    if n_lost or n_extra:
+        why.append(f"keys only in one side, UNEXPLAINED: {n_lost:,} API, {n_extra:,} trial")
+        for side, t in (("API", lost), ("trial", extra)):
+            if t.num_rows:
+                say(f"   UNEXPLAINED only in the {side} file, first 3: " + "; ".join(
+                    f"{key}={r[key]}" + (f" ({ref}={r[ref]})" if line else "") for r in t.slice(0, 3).select([key, ref] if line else [key]).to_pylist()))
     cols = [c for c in common if c != key and c not in rules and c not in NOT_COMPARED]
     joined = api.select([key, *cols]).join(
         trial.select([key, *cols]).rename_columns([key, *(f"t__{c}" for c in cols)]), keys=key, join_type="inner")
     say(f"   joined on {key}: {joined.num_rows:,} rows in both")
-    edited = differing(joined["updatecount"], joined["t__updatecount"]) if "updatecount" in cols else None
+    edited = member(joined[ref], g["edited"]) if ref in joined.column_names else member(joined[key], None)
+    any_edit = any_print = any_dec = any_un = pa.array([False] * joined.num_rows, pa.bool_())  # immutable: or_ makes new arrays
     for c in cols:
         try:
             bad = differing(joined[c], joined[f"t__{c}"])
-            legacy = 0
             if c in null_ok:  # the API never had a value here: nothing to compare
                 api_null = pc.is_null(joined[c])
-                legacy = pc.sum(api_null.cast(pa.int64())).as_py() or 0
+                legacy = count(api_null)
                 bad = pc.and_(bad, pc.invert(api_null))
                 rows.append({"column": c, "kind": "api_null", "api_null": legacy, "note": "API NULL (legacy import), not compared"})
                 say(f"   {c}: API NULL (legacy import), {legacy:,} rows")
+            dec = decoded_mask(joined[c], joined[f"t__{c}"], bad)
+            if dec is not None:
+                bad, any_dec = pc.and_(bad, pc.invert(dec)), pc.or_(any_dec, dec)
+                rows.append({"column": c, "kind": "decoded", "rows_differ": count(dec), "note": "API side decoded (legacy import), not a difference"})
+                say(f"   {c}: API side decoded (legacy import), {count(dec):,} rows")
+            printed = pc.and_(bad, pc.fill_null(pc.greater(joined[f"t__{c}"], joined[c].cast(joined[f"t__{c}"].type)), False)) if c == "printcount" else None
+            if printed is not None:
+                bad, any_print = pc.and_(bad, pc.invert(printed)), pc.or_(any_print, printed)
         except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
             rows.append({"column": c, "kind": "compared", "rows_differ": joined.num_rows, "note": "types cannot be compared"})
             why.append(f"{c}: types cannot be compared")
             continue
-        n = pc.sum(bad.cast(pa.int64())).as_py() or 0
-        moved = None if edited is None or c == "updatecount" else pc.sum(pc.and_(bad, edited).cast(pa.int64())).as_py() or 0
-        rows.append({"column": c, "kind": "compared", "rows_differ": n, "updatecount_changed": "" if moved is None else moved})
-        if n:
-            why.append(f"{c}: {n:,} rows differ")
-            ex = joined.filter(bad).slice(0, 3).select([key, c, f"t__{c}"]).to_pylist()
-            said = "" if moved is None else f" ({moved:,} of them with a changed updatecount: edited since the API pull)"
-            say(f"   {c}: {n:,} differ{said}, e.g. " + "; ".join(f"{key}={r[key]} API {r[c]!r} trial {r[f't__{c}']!r}" for r in ex))
+        by_edit, unexplained = pc.and_(bad, edited), pc.and_(bad, pc.invert(edited))
+        any_edit, any_un = pc.or_(any_edit, by_edit), pc.or_(any_un, unexplained)
+        n_ed, n_un, n_pr = count(by_edit), count(unexplained), 0 if printed is None else count(printed)
+        rows.append({"column": c, "kind": "compared", "rows_differ": n_ed + n_un + n_pr, "updatecount_changed": n_ed if known else "",
+                     "printed": n_pr, "unexplained": n_un})
+        if n_ed + n_un + n_pr:
+            parts = [f"{n:,} {w}" for n, w in ((n_ed, "edited"), (n_pr, "printed since the API pull"), (n_un, "UNEXPLAINED")) if n]
+            ex = joined.filter(unexplained).slice(0, 3).select([key, c, f"t__{c}"]).to_pylist()
+            say(f"   {c}: {n_ed + n_un + n_pr:,} differ: {', '.join(parts)}" + "".join(
+                f"; {key}={r[key]} API {r[c]!r} trial {r[f't__{c}']!r}" for r in ex))
+        if n_un:
+            why.append(f"{c}: {n_un:,} rows differ, UNEXPLAINED")
+    for c in sorted(set(null_ok) & set(cols)):
+        r = entry["resolve"].get(c)
+        if r and r["kind"] == "derive" and r["derive"]["op"] in ZERO_OPS:
+            zero_report(entry, joined, c, say, rows)
     for c, kind in sorted(rules.items()):
         nulls = trial[c].null_count if c in t_cols else trial.num_rows
         rows.append({"column": c, "kind": f"rule: {kind}", "trial_null": nulls, "note": "column absent in the trial" if c not in t_cols else ""})
         say(f"   {c}: rule {kind}, not compared; {nulls:,} of {trial.num_rows:,} NULL in the trial")
+    say(f"   summary: edited {count(any_edit) + n_edited:,} | new {n_new:,} | deleted in source {n_deleted:,} | printed since the API pull "
+        f"{count(any_print):,} | API side decoded (legacy import) {count(any_dec):,} | UNEXPLAINED {count(any_un) + n_lost + n_extra:,}")
     return rows, why
 
 
@@ -119,7 +249,7 @@ def run(a, storage, say=print):
     catalog = ec.load_catalog()
     tmap = fb_map.load_map(a.map, catalog)
     say(f"command: {readonly_io.command_line()}\n")
-    out = {}
+    out, heads = {}, {}
     null_ok = {x.strip() for x in (getattr(a, "api_null_ok", "") or "").split(",") if x.strip()}
     for name in [x.strip() for x in a.tables.split(",") if x.strip()]:
         if name not in tmap or not tmap[name]["key"]:
@@ -131,15 +261,23 @@ def run(a, storage, say=print):
             out[name] = [f"no file {a.api if api is None else a.trial}/{name}.parquet"]
             say(f"{name}: {out[name][0]}")
             continue
-        rows, why = compare(name, tmap[name], api, trial, say, null_ok)
+        parent = None
+        if tmap[name]["kind"] == "line":  # a line is explained by what happened to its header: read the header files too (read only)
+            h = tmap[name]["parent"]["table"]
+            if h not in heads:
+                ha, ht = readonly_io.read_table(storage, a.api, h), readonly_io.read_table(storage, a.trial, h)
+                ok = ha is not None and ht is not None and tmap[h]["key"] in ha.column_names and tmap[h]["key"] in ht.column_names
+                heads[h] = classify(tmap[h], ha, ht) if ok else None
+            parent = heads[h]
+        rows, why = compare(name, tmap[name], api, trial, say, null_ok, parent)
         path = f"compare_{name}.csv"
         with open(path, "w", newline="") as f:
-            w = csv.DictWriter(f, ["column", "kind", "api_type", "trial_type", "rows_differ", "updatecount_changed", "api_null", "trial_null", "note"])
+            w = csv.DictWriter(f, ["column", "kind", "api_type", "trial_type", "rows_differ", "updatecount_changed", "printed", "unexplained", "api_null", "trial_null", "note"])
             w.writeheader()
             w.writerows(rows)
         out[name] = why
-        say(f"   wrote {path}\n   {name}: {'PASS' if not why else 'FAIL'}" + "".join(f"\n      - {w}" for w in why) + "\n")
-    say("PASS" if not any(out.values()) else "FAIL: " + ", ".join(t for t, w in out.items() if w))
+        say(f"   wrote {path}\n   {name}: {'PASS (all explained)' if not why else 'FAIL'}" + "".join(f"\n      - {w}" for w in why) + "\n")
+    say("PASS (all explained)" if not any(out.values()) else "FAIL: UNEXPLAINED differences in " + ", ".join(t for t, w in out.items() if w))
     return out
 
 

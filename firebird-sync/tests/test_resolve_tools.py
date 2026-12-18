@@ -5,6 +5,7 @@ Run:  uv run python firebird-sync/tests/test_resolve_tools.py      (no Firebird,
 """
 
 import argparse
+import base64
 import csv
 import datetime as dt
 import os
@@ -205,7 +206,6 @@ def check_compare_full():
         "a value diff": (table(docnosetkey=pa.array([None] * 4), docno=pa.array(["A", "B", "X", "D"])), "docno: 1 rows differ"),
         "a NULL against a value": (table(docnosetkey=pa.array([None] * 4), docno=pa.array(["A", None, "C", "D"])), "docno: 1 rows differ"),
         "a decimal diff": (table(docnosetkey=pa.array([None] * 4), docamt=pa.array([D(1), D(2), D("3.0000000001"), D(4)], pa.decimal128(38, 10))), "docamt: 1 rows differ"),
-        "a missing key": (trial.slice(0, 3), "keys only in one side: 1 API, 0 trial"),
         "another column order": (trial.select(["docno", "dockey", "docamt", "docnosetkey", "_row_hash"]), "column order differs"),
         "duplicate keys": (pa.concat_tables([trial, trial.slice(0, 1)]), "duplicate keys in: ['trial']"),
     }
@@ -228,14 +228,15 @@ def check_compare_full():
     said.clear()
     rows, why = compare_full.compare("salesorder", entry, api.append_column("_synced_at", ns), trial.append_column("_synced_at", us), said.append)
     assert why == [] and any(r["kind"] == "note" and r["column"] == "_synced_at" for r in rows) and any("note: _synced_at" in s for s in said)
-    # per differing column: how many differing rows have a changed updatecount (a real edit since the API pull)
+    # per differing column: a row whose updatecount changed is "edited"; a difference with the same updatecount is UNEXPLAINED
     uc_api = table(changed=pa.array(["0"] * 4), updatecount=pa.array([1, 1, 1, 1], pa.int64()), docno=pa.array(["A", "B", "C", "D"]))
     uc_trial = table(docnosetkey=pa.array([None] * 4), updatecount=pa.array([1, 2, 1, 1], pa.int64()), docno=pa.array(["A", "b", "c", "D"]))
     said.clear()
     rows, why = compare_full.compare("salesorder", entry, uc_api, uc_trial, said.append)
-    assert any("docno: 2 differ (1 of them with a changed updatecount" in s for s in said), said
+    assert any("docno: 2 differ: 1 edited, 1 UNEXPLAINED" in s for s in said), said
     assert {r["column"]: r["updatecount_changed"] for r in rows if r["kind"] == "compared"}["docno"] == 1
-    assert any("updatecount: 1 rows differ" in x for x in why) and len([s for s in said if "API " in s and "trial " in s]) <= 3, "at most 3 examples"
+    assert why == ["docno: 1 rows differ, UNEXPLAINED"], "the updatecount change itself is the edit, not a defect"
+    assert len([s for s in said if "API " in s and "trial " in s]) <= 3, "at most 3 examples"
     # the whole command: files in, compare_<table>.csv out, PASS / FAIL
     st = ec.LocalStorage(tempfile.mkdtemp())
     ec.write_parquet(st, "erp_raw/salesorder.parquet", api)
@@ -251,7 +252,145 @@ def check_compare_full():
         assert compare_full.run(a, st, say=lambda *x: None)["salesorder"]
     finally:
         os.chdir(here)
-    print("compare OK: PASS on a 1:1 file (carry/api/drop columns listed apart); extra column, type, value, NULL, decimal, key, order, duplicates all FAIL")
+    print("compare OK: PASS on a 1:1 file (carry/api/drop columns listed apart); extra column, type, value, NULL, decimal, order, duplicates all FAIL")
+
+
+# ---------------------------------------------------------------- 5. the verdict: every difference explained, or UNEXPLAINED
+def check_compare_verdict():
+    D0 = lambda *v: pa.array([None if x is None else D(x) for x in v], pa.decimal128(38, 10))
+    head = MAP["salesorder"]
+    line = MAP["salesorder_sdsdocdetail"]
+
+    def header(keys, **over):
+        n = len(keys)
+        cols = {"dockey": pa.array(keys, pa.int64()), "docno": pa.array([f"SO{k}" for k in keys]),
+                "updatecount": pa.array([1] * n, pa.int64()), "printcount": pa.array([0] * n, pa.int64())}
+        cols.update(over)
+        return pa.table(cols)
+
+    def run(api, trial, entry=head, **kw):
+        said = []
+        rows, why = compare_full.compare("t", entry, api, trial, said.append, **kw)
+        return rows, why, said
+
+    # headers: edited / new / deleted in source are explained
+    api = header([1, 2, 3, 4])
+    trial = header([1, 2, 3, 5], updatecount=pa.array([1, 2, 1, 1], pa.int64()), docno=pa.array(["SO1", "edited", "SO3", "SO5"]))
+    rows, why, said = run(api, trial)
+    assert why == [], why
+    assert any("edited 1 |" in s and "new 1 |" in s and "deleted in source 1 |" in s and "UNEXPLAINED 0" in s for s in said), said
+    # the same header edit without a changed updatecount is a real defect, and it stays a FAIL
+    rows, why, said = run(api, header([1, 2, 3, 4], docno=pa.array(["SO1", "edited", "SO3", "SO4"])))
+    assert why == ["docno: 1 rows differ, UNEXPLAINED"] and any("dockey=2 API 'SO2' trial 'edited'" in s for s in said), (why, said)
+    assert any("UNEXPLAINED 1" in s for s in said)
+    # printcount higher in the trial: printed since the API pull. Lower in the trial: a defect
+    assert run(api, header([1, 2, 3, 4], printcount=pa.array([0, 3, 0, 0], pa.int64())))[1] == []
+    assert run(api.set_column(3, "printcount", pa.array([0, 3, 0, 0], pa.int64())), header([1, 2, 3, 4]))[1] == ["printcount: 1 rows differ, UNEXPLAINED"]
+    # base64: the trial holds the bytes, the API the text (utf-8 first, then cp1252)
+    b64 = lambda raw: base64.b64encode(raw).decode()
+    text_api = header([1, 2, 3, 4], docno=pa.array(["plain", "caf\u00e9", "caf\u00e9", "same"]))
+    text_trial = header([1, 2, 3, 4], docno=pa.array(["plain", b64("caf\u00e9".encode()), b64("caf\u00e9".encode("cp1252")), "same"]))
+    rows, why, said = run(text_api, text_trial)
+    assert why == [] and any("docno: API side decoded (legacy import), 2 rows" in s for s in said), (why, said)
+    assert any(r["kind"] == "decoded" and r["rows_differ"] == 2 for r in rows)
+    rows, why, said = run(text_api, header([1, 2, 3, 4], docno=pa.array(["plain", b64(b"other"), "cafe", "same"])))
+    assert why == ["docno: 2 rows differ, UNEXPLAINED"], why  # base64 of other text, and plain 'cafe' against 'café', are defects
+    # a column only the API file has: its NULL count and top 5 values; a rule on it means no failure
+    only = header([1, 2, 3, 4]).append_column("changed", pa.array(["0", "0", "0", "1"]))
+    rows, why, said = run(only, header([1, 2, 3, 4]))
+    assert why == [] and any("changed: only in the API file (rule: drop); NULL 0 of 4; top values: '0' x3; '1' x1" in s for s in said), said
+    assert [r["api_null"] for r in rows if r["column"] == "changed" and r["kind"].startswith("only_api")] == [0]
+    many = header([1, 2, 3, 4, 5, 6, 7]).append_column("flag", pa.array(list("aaabbcd")))
+    assert [s for s in run(many, header([1, 2, 3, 4, 5, 6, 7]))[2] if "flag:" in s][0].endswith("'a' x3; 'b' x2; 'c' x1; 'd' x1"), "sorted by count"
+    wide = header(list(range(1, 9))).append_column("zz", pa.array(list("abcdefgh")))
+    assert [s for s in run(wide, header(list(range(1, 9))))[2] if "zz:" in s][0].count(" x1") == 5, "top 5 only"
+
+    # lines: explained by their header (dockey)
+    def lines(rows_):
+        keys, docs = [r[0] for r in rows_], [r[1] for r in rows_]
+        return pa.table({"dtlkey": pa.array(keys, pa.int64()), "dockey": pa.array(docs, pa.int64()),
+                         "qty": pa.array([r[2] for r in rows_], pa.int64())})
+
+    parent = compare_full.classify(head, api, trial)  # 2 edited, 5 new, 4 deleted
+    l_api = lines([(10, 1, 1), (20, 2, 1), (30, 2, 1), (40, 4, 1), (50, 3, 1)])
+    l_trial = lines([(10, 1, 1), (20, 2, 9), (31, 2, 1), (50, 3, 1), (60, 5, 1)])
+    rows, why, said = run(l_api, l_trial, line, parent=parent)
+    assert why == [], (why, said)  # edited line, a line replaced under an edited header, a line of a deleted header, a line of a new header
+    assert any("edited 3 |" in s and "new 1 |" in s and "deleted in source 1 |" in s and "UNEXPLAINED 0" in s for s in said), said
+    bad_trial = lines([(10, 1, 7), (20, 2, 1), (30, 2, 1), (50, 3, 1), (51, 3, 1), (52, 3, 1), (53, 3, 1), (55, 1, 1)])  # line 10 changed, 4 added under unchanged headers
+    rows, why, said = run(l_api, bad_trial, line, parent=parent)
+    assert why == ["keys only in one side, UNEXPLAINED: 0 API, 4 trial", "qty: 1 rows differ, UNEXPLAINED"], why
+    assert any("UNEXPLAINED only in the trial file, first 3: dtlkey=51 (dockey=3); dtlkey=52 (dockey=3); dtlkey=53 (dockey=3)" in s for s in said), said
+    assert any("UNEXPLAINED 5" in s for s in said), "4 lines added under unchanged headers + 1 changed line"
+    # a line table whose header files could not be read: nothing is explained
+    rows, why, said = run(l_api, l_trial, line, parent=None)
+    assert why and any("header table could not be read" in s for s in said)
+
+    # --api-null-ok with a derive column: null_if_zero evidence from the documents the API filled
+    def money(rows_):
+        keys, docs = [r[0] for r in rows_], [r[1] for r in rows_]
+        return pa.table({"dtlkey": pa.array(keys, pa.int64()), "dockey": pa.array(docs, pa.int64()),
+                         "amount": D0(*[r[2] for r in rows_]), "taxamt": D0(*[r[3] for r in rows_]), "amountwithtax": D0(*[r[4] for r in rows_])})
+
+    # doc 1 was pulled by the API (one value): its zero lines are NULL in the API. doc 2 was never pulled: its NULLs are not evidence
+    m_api = money([(1, 1, 5, 1, 6), (2, 1, 0, 0, None), (3, 1, 0, 0, None), (4, 2, 0, 0, None), (5, 2, 3, 0, None)])
+    m_trial = money([(1, 1, 5, 1, 6), (2, 1, 0, 0, None), (3, 1, 0, 0, 0), (4, 2, 0, 0, 0), (5, 2, 3, 0, 3)])
+    rows, why, said = run(m_api, m_trial, line, null_ok={"amountwithtax"})
+    assert any("lines with result 0 in 1 documents the API filled: API NULL / trial 0: 1; API NULL / trial NULL: 1" in s for s in said), said
+    assert any("suggested null_if_zero: true (map now: True)" in s for s in said), said
+    assert any(r["kind"] == "null_if_zero" and "suggested null_if_zero: true" in r["note"] for r in rows)
+    m_api0 = money([(1, 1, 5, 1, 6), (2, 1, 0, 0, 0), (3, 1, 0, 0, 0)])
+    assert any("suggested null_if_zero: false" in s for s in run(m_api0, m_api0, line, null_ok={"amountwithtax"})[2])
+    mixed = money([(1, 1, 5, 1, 6), (2, 1, 0, 0, 0), (3, 1, 0, 0, None)])
+    assert any("suggested null_if_zero: true (mixed: API NULL 1, API 0 1" in s for s in run(mixed, mixed, line, null_ok={"amountwithtax"})[2])
+    assert not any("null_if_zero" in s for s in run(m_api, m_trial, line)[2]), "only for columns in --api-null-ok"
+
+    # the whole command: exit code 0 for PASS (all explained), 1 for FAIL
+    st_dir = tempfile.mkdtemp()
+    st = ec.LocalStorage(st_dir)
+    ec.write_parquet(st, "erp_raw/salesorder.parquet", api)
+    ec.write_parquet(st, "erp_raw_trial/salesorder.parquet", trial)
+    argv = ["--local", st_dir, "--map", MAP_PATH, "--trial", "erp_raw_trial", "--tables", "salesorder"]
+    here = os.getcwd()
+    os.chdir(tempfile.mkdtemp())
+    try:
+        assert compare_full.main(argv) == 0
+        ec.write_parquet(st, "erp_raw_trial/salesorder.parquet", header([1, 2, 3, 4], docno=pa.array(["SO1", "edited", "SO3", "SO4"])))
+        assert compare_full.main(argv) == 1
+        # lines are explained by the header files, which are read even when only the line table is named
+        ec.write_parquet(st, "erp_raw_trial/salesorder.parquet", trial)
+        ec.write_parquet(st, "erp_raw/salesorder_sdsdocdetail.parquet", l_api)
+        ec.write_parquet(st, "erp_raw_trial/salesorder_sdsdocdetail.parquet", l_trial)
+        assert compare_full.main([*argv[:-1], "salesorder_sdsdocdetail"]) == 0
+    finally:
+        os.chdir(here)
+    print("verdict OK: edited / new / deleted in source / printed / base64 explained; a real defect stays FAIL; API-only values and null_if_zero evidence printed")
+
+
+# ---------------------------------------------------------------- 6. null_if_zero per table, and a rule on `changed` of a line table
+def check_null_if_zero_and_changed():
+    def edit(t):
+        t["salesorder_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"]["null_if_zero"] = False  # this table: the API sends 0
+        t["salesorder_sdsdocdetail"]["resolve"]["changed"] = {"carry": True}  # a rule on `changed` of a line table (value known only after step 3)
+
+    m = T.custom_map(edit)
+    other = next(n for n, e in m.items() if n != "salesorder_sdsdocdetail" and e["kind"] == "line" and "amountwithtax" in e["resolve"])
+    here, there = m["salesorder_sdsdocdetail"]["resolve"]["amountwithtax"], m[other]["resolve"]["amountwithtax"]
+    row = {"amount": D(0), "taxamt": D(0)}
+    assert fb_map.derive(here["derive"], row) == 0 and fb_map.derive(there["derive"], row) is None, "each table keeps its own setting"
+    assert m["salesorder_sdsdocdetail"]["resolve"]["changed"]["kind"] == "carry"
+    assert MAP["salesorder_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"]["null_if_zero"] is True, "salesorder lines stay true"
+
+    def bad(t):
+        t["salesorder_sdsdocdetail"]["resolve"]["changed"] = {"derive": {"op": "add", "args": ["amount", "taxamt"]}}
+
+    try:
+        T.custom_map(bad)
+    except fb_map.MapError as ex:
+        assert "changed" in str(ex), ex
+    else:
+        raise AssertionError("`changed` is not an erp_catalog column: a derive on it must be refused")
+    print("rules OK: null_if_zero is each table's own setting; `changed` takes carry/api/drop on a line table")
 
 
 if __name__ == "__main__":
@@ -260,4 +399,6 @@ if __name__ == "__main__":
     check_full_keeps_carry()
     check_verify_rules()
     check_compare_full()
+    check_compare_verdict()
+    check_null_if_zero_and_changed()
     print("\nresolve tools tests OK")
