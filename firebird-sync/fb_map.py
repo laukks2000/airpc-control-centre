@@ -204,6 +204,8 @@ def format_report(name, entry, r):
     out += [f"    PROBLEM: {p}" for p in r["problems"]]
     if len(out) == 1:
         out[0] += "  -> identical columns"
+    if r.get("blobs"):
+        out.append(f"    BLOB columns (written as base64 of the raw bytes, as the API returns them): {', '.join(r['blobs'])}")
     return "\n".join(out)
 
 
@@ -221,7 +223,7 @@ def derive(rule, row):
         return None
     if rule["op"] == "concat":  # numbers as plain digits (no exponent), text without CHAR padding
         return rule.get("sep", "").join(format(v, "f") if isinstance(v, decimal.Decimal) else
-                                        format(decimal.Decimal(str(v)), "f") if isinstance(v, float) else str(v).rstrip() for v in vals)
+                                        format(decimal.Decimal(str(v)), "f") if isinstance(v, float) else str(v).rstrip(" ") for v in vals)
     with decimal.localcontext() as ctx:
         ctx.prec = 38
         acc = decimal.Decimal(str(vals[0]))

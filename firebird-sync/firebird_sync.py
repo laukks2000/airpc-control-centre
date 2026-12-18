@@ -17,6 +17,7 @@ erp_sync writes. Deploy: this folder alone. See README.md.
 """
 
 import argparse
+import base64
 import csv
 import datetime as dt
 import decimal
@@ -116,6 +117,8 @@ def make_storage(cfg):
 
 def typed_value(v, t, off):
     """A Firebird value -> the erp_raw type `t` (the same conversion the API rows get, ec.convert)."""
+    if isinstance(v, fb_source.RawBlob) and t == "STRING":
+        return base64.b64encode(v).decode("ascii")  # what the API returns for a BLOB: the raw bytes, trailing NUL and all
     if isinstance(v, bytes):
         v = v.decode("utf-8", "replace")
     if isinstance(v, dt.datetime):
@@ -128,7 +131,7 @@ def typed_value(v, t, off):
     elif isinstance(v, dt.date) and t == "STRING":
         v = v.isoformat()
     elif isinstance(v, str) and t == "STRING":
-        v = v.rstrip()  # CHAR columns come back padded
+        v = v.rstrip(" ")  # CHAR columns come back padded with spaces; a trailing tab or newline is data (the API keeps it)
     return ec.convert(v, t)
 
 
@@ -636,7 +639,7 @@ def reports_for(src, tmap, names, catalog):
     with src.session() as s:
         for e in names:
             for tb in [e] + [c["table"] for c in catalog[e]["children"].values()]:
-                out[tb] = fb_map.report_one(tmap[tb], s.columns(tmap[tb]))
+                out[tb] = {**fb_map.report_one(tmap[tb], s.columns(tmap[tb])), "blobs": sorted(s.blob_columns(tmap[tb]))}
     return out
 
 
@@ -645,12 +648,12 @@ def write_report_csv(path, tmap, reps):
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["table", "firebird_table", "kind", "marker", "table_verify", "missing_no_rule", "resolved",
-                    "rules_to_verify", "extra_in_firebird", "problems"])
+                    "rules_to_verify", "extra_in_firebird", "problems", "blob_columns"])
         for tb in sorted(reps):
             e, r = tmap[tb], reps[tb]
             w.writerow([tb, e["firebird_table"], e["kind"], e["marker"] or "", "yes" if e["verify"] else "",
                         " ".join(r["missing"]), " ".join(f"{c}:{k}" for c, k in r["resolved"].items()),
-                        " ".join(r["verify"]), " ".join(r["extra"]), "; ".join(r["problems"])])
+                        " ".join(r["verify"]), " ".join(r["extra"]), "; ".join(r["problems"]), " ".join(r.get("blobs", []))])
 
 
 def show(t, mode, r):

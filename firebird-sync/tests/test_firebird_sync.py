@@ -35,6 +35,8 @@ class FakeCursor:
         self.rows, self.description = None, None
         if "RDB$GET_CONTEXT" in sql:
             self.rows = [self.w.check]
+        elif "RDB$RELATION_FIELDS" in sql:  # the BLOB columns of a table
+            self.rows = [(n,) for n in self.w.blobs.get(params[0], [])]
         elif "CURRENT_TIMESTAMP" in sql:
             self.rows = [(self.w.now,)]
         else:
@@ -105,6 +107,7 @@ class World:
         self.check = ("READER", "NONE", "TRUE", DB, "TCPv4", "TRUE")
         self.open = self.begun = self.rolled = 0
         self.naive_dates = False
+        self.blobs = {}  # {Firebird table: [BLOB columns]}
         self.sql = []
         self.db = sqlite3.connect(":memory:")
         self.db.executescript("""
@@ -625,6 +628,48 @@ def check_naive_aware():
     print("naive/aware OK: epoch with or without a zone, naive and aware datetimes, DATE keeps its day, cutoff round-trips, traceback printed")
 
 
+def check_fidelity():
+    """Trailing spaces are CHAR padding; a trailing tab or newline is data. BLOBs are the raw bytes, base64, NUL included."""
+    import base64
+
+    w = World()
+    w.db.executescript("""ALTER TABLE SL_SO ADD COLUMN DOCNOEX TEXT; ALTER TABLE SL_SO ADD COLUMN ADDRESS4 TEXT;
+        ALTER TABLE SL_SO ADD COLUMN ADDRESS3 TEXT; ALTER TABLE SL_SODTL ADD COLUMN DESCRIPTION3 BLOB;""")
+    w.blobs = {"SL_SODTL": ["DESCRIPTION3"]}
+    rtf = b"{\\rtf1\\ansi hi\r\n}\r\n\x00"
+    for k, (a, b, c) in {1: ("58587\t", "TEL: 1\n", "pad   "), 2: ("x \t ", "a\n  ", "  lead")}.items():
+        w.db.execute("UPDATE SL_SO SET DOCNOEX=?, ADDRESS4=?, ADDRESS3=? WHERE DOCKEY=?", (a, b, c, k))
+    w.db.execute("UPDATE SL_SODTL SET DESCRIPTION3=? WHERE DTLKEY=11", (rtf,))  # 12 stays NULL
+    w.run("full")
+    heads = {x["dockey"]: x for x in w.table()}
+    assert (heads[1]["docnoex"], heads[1]["address4"], heads[1]["address3"]) == ("58587\t", "TEL: 1\n", "pad"), heads[1]
+    assert (heads[2]["docnoex"], heads[2]["address4"], heads[2]["address3"]) == ("x \t", "a\n", "  lead"), "only trailing SPACES go"
+    lines = {x["dtlkey"]: x for x in w.table("salesorder_sdsdocdetail")}
+    assert lines[11]["description3"] == base64.b64encode(rtf).decode() == "e1xydGYxXGFuc2kgaGkNCn0NCgA=", lines[11]["description3"]
+    assert base64.b64decode(lines[11]["description3"]) == rtf and rtf.endswith(b"\x00"), "the trailing NUL must survive"
+    assert lines[12]["description3"] is None, "a NULL blob stays NULL"
+    # the hash sees the same values: nothing changed -> unchanged; a trailing tab added -> one update
+    assert w.run("full")["unchanged"] == 5
+    w.db.execute("UPDATE SL_SO SET DOCNOEX='58587' WHERE DOCKEY=1")
+    assert w.run("full")["updated"] == 1
+    w.db.execute("UPDATE SL_SODTL SET DESCRIPTION3=? WHERE DTLKEY=11", (rtf[:-1],))  # the NUL dropped
+    assert w.run("full")["updated"] == 1 and key_rows(w.table("salesorder_sdsdocdetail"), "dtlkey")[11][0]["description3"] != lines[11]["description3"]
+    # a driver that returns a text BLOB as text (or a stream): back to its bytes; a plain CHAR is not touched
+    class Cur:
+        description = [("A", 0, 0, 0, 0, 0, 0), ("B", 0, 0, 0, 0, 0, 0), ("C", 0, 0, 0, 0, 0, 0)]
+        def execute(self, sql, params=()): pass
+        def fetchall(self): return [(type("S", (), {"read": lambda s: "txt\x00"})(), "chars  ", None)]
+    s = fb_source.Session(Cur())
+    s._blobs["T"] = {"a", "c"}
+    (row,) = s._rows({"firebird_table": "T", "renames": {}, "drop": [], "unwritten": frozenset(), "hidden": frozenset()}, "SELECT")
+    assert row == {"a": b"txt\x00", "b": "chars  ", "c": None} and isinstance(row["a"], fb_source.RawBlob)
+    # --map-report lists the BLOB columns per table
+    reps = fs.reports_for(w.src, MAP, ["salesorder"], CAT)
+    assert reps["salesorder_sdsdocdetail"]["blobs"] == ["description3"] and reps["salesorder"]["blobs"] == []
+    assert "description3" in fb_map.format_report("salesorder_sdsdocdetail", MAP["salesorder_sdsdocdetail"], reps["salesorder_sdsdocdetail"])
+    print("fidelity OK: trailing tab/newline kept, only spaces stripped; BLOB = base64 of the raw bytes with its NUL, NULL stays NULL; reported")
+
+
 def argparse_ns(command, **k):
     import argparse
 
@@ -677,5 +722,6 @@ if __name__ == "__main__":
     check_safeguards()
     check_command()
     check_naive_aware()
+    check_fidelity()
     check_no_marker_incremental()
     print("\nfirebird-sync tests OK")

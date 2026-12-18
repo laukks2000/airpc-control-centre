@@ -25,6 +25,13 @@ CHECK = """SELECT CURRENT_USER, CURRENT_ROLE,
     RDB$GET_CONTEXT('SYSTEM','WIRE_ENCRYPTED')
     FROM RDB$DATABASE"""
 IN_LIST = 500  # keys per IN (...)
+BLOBS = """SELECT TRIM(RF.RDB$FIELD_NAME) FROM RDB$RELATION_FIELDS RF
+    JOIN RDB$FIELDS F ON F.RDB$FIELD_NAME = RF.RDB$FIELD_SOURCE
+    WHERE F.RDB$FIELD_TYPE = 261 AND TRIM(RF.RDB$RELATION_NAME) = ?"""  # 261 = BLOB, any sub type
+
+
+class RawBlob(bytes):
+    """A BLOB's bytes exactly as stored, never decoded: the API returns them base64-encoded (trailing NUL included)."""
 
 
 class Stop(Exception):
@@ -126,15 +133,34 @@ class Source:
 class Session:
     def __init__(self, cur):
         self.cur = cur
+        self._blobs = {}
+
+    def blob_columns(self, entry):
+        """The table's BLOB columns (erp_raw names), from Firebird's own column list (RDB$ metadata, read once per connection)."""
+        t = entry["firebird_table"]
+        if t not in self._blobs:
+            self.cur.execute(BLOBS, [t])
+            self._blobs[t] = {erp_column(entry, str(r[0]).strip().upper()) for r in self.cur.fetchall()}
+        return self._blobs[t]
 
     def _rows(self, entry, sql, params=()):
+        blobs = self.blob_columns(entry)  # before the data query: one cursor
         self.cur.execute(sql, list(params))
         names = [erp_column(entry, d[0].strip().upper()) for d in self.cur.description]
         # `hidden` = dropped Firebird columns a derive rule reads: read here, left out of the output by build()
         gone = ({erp_column(entry, c) for c in entry["drop"]} - entry["hidden"]) | entry["unwritten"]
-        # a large text BLOB may arrive as a stream: read it now, while the transaction is open
-        return [{n: (v.read() if hasattr(v, "read") else v) for n, v in zip(names, row, strict=True) if n not in gone}
+        # a BLOB may arrive as a stream: read it now, while the transaction is open, and keep its bytes (a driver that
+        # decodes a text BLOB gives text: it goes back to the UTF-8 bytes it came from)
+        return [{n: (self._value(v, n in blobs)) for n, v in zip(names, row, strict=True) if n not in gone}
                 for row in self.cur.fetchall()]
+
+    @staticmethod
+    def _value(v, is_blob):
+        if hasattr(v, "read"):
+            v = v.read()
+        if is_blob and v is not None:
+            return RawBlob(v.encode("utf-8") if isinstance(v, str) else v)
+        return v
 
     def now(self):
         """The server's clock: a naive datetime in the server's local time."""
@@ -203,4 +229,4 @@ def norm_match(v):
     """A value as it is compared in a lookup: text without CHAR padding, bytes decoded."""
     if isinstance(v, bytes):
         v = v.decode("utf-8", "replace")
-    return v.rstrip() if isinstance(v, str) else v
+    return v.rstrip(" ") if isinstance(v, str) else v
