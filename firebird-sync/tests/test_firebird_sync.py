@@ -48,7 +48,11 @@ class FakeCursor:
         return self.rows[0]
 
     def fetchall(self):
-        return self.rows if self.rows is not None else self.c.fetchall()
+        rows = self.rows if self.rows is not None else self.c.fetchall()
+        if self.w.naive_dates and self.rows is None and self.description:  # Firebird TIMESTAMPs arrive as naive datetimes
+            at = [i for i, d in enumerate(self.description) if d[0] == "DOCDATE"]
+            rows = [tuple(dt.datetime.fromisoformat(v) if i in at and isinstance(v, str) else v for i, v in enumerate(r)) for r in rows]
+        return rows
 
     def close(self):
         pass
@@ -100,6 +104,7 @@ class World:
         self.now = dt.datetime(2026, 1, 1, 12, 0, 0)
         self.check = ("READER", "NONE", "TRUE", DB, "TCPv4", "TRUE")
         self.open = self.begun = self.rolled = 0
+        self.naive_dates = False
         self.sql = []
         self.db = sqlite3.connect(":memory:")
         self.db.executescript("""
@@ -577,6 +582,55 @@ def check_command():
     print("commands OK: full refused until missing columns are accepted, VERIFY tables refused, ALL skips tables without a full load")
 
 
+def check_naive_aware():
+    """Firebird's datetimes are naive (server-local); marker_epoch_tz may be written with or without a zone. Both must work."""
+    def load(epoch, **over):
+        w = World(marker_epoch_tz={"epoch": epoch, "unit": "s", "utcOffsetHours": 8}, timestampUtcOffsetHours=8, **over)
+        w.naive_dates = True
+        r = w.run("full")
+        assert not r["warnings"], r["warnings"]
+        return w, fs.read_state(w.st, fs.state_path(w.ecfg, w.t))[0]
+
+    runs = {e: load(e) for e in ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00", "1970-01-01T08:00:00+08:00")}
+    w, state = runs["1970-01-01T00:00:00Z"]
+    want = int((w.now - dt.timedelta(hours=8) - EPOCH).total_seconds()) - 600
+    assert all(s["cutoff"] == want for _, s in runs.values()), [s["cutoff"] for _, s in runs.values()]
+    assert state["last_full"] == "2026-01-01T04:00:00Z", state["last_full"]  # the server clock 12:00 is 04:00 UTC: format unchanged
+    rows = [sorted((x["dockey"], str(x["docdate"]), x["_row_hash"]) for x in v[0].table()) for v in runs.values()]
+    assert rows[0] == rows[1] == rows[2] and all(r[1] == "2025-06-01" for r in rows[0]), "a DATE must not move a day with the offset"
+    # the cutoff survives save/load and drives the next incremental
+    w.now += dt.timedelta(minutes=5)
+    w.db.execute("UPDATE SL_SO SET LASTMODIFIED=? WHERE DOCKEY=2", (want + 100,))
+    assert w.run("incremental")["upserts"] == 1
+    # typed_value: naive = server-local, aware = converted; the API's string format; a DATE keeps its calendar day
+    off = 8.0
+    naive, aware = dt.datetime(2026, 1, 1, 12, 0, 0), dt.datetime(2026, 1, 1, 4, 0, 0, tzinfo=dt.UTC)
+    assert fs.typed_value(naive, "STRING", off) == fs.typed_value(aware, "STRING", off) == "2026-01-01T04:00:00.000Z"
+    assert fs.typed_value(naive, "TIMESTAMP", off) == fs.typed_value(aware, "TIMESTAMP", off) == aware
+    assert fs.typed_value(dt.datetime(2025, 6, 1), "DATE", off) == dt.date(2025, 6, 1) == fs.typed_value(dt.date(2025, 6, 1), "DATE", off)
+    assert fs.to_utc(naive, 8) == fs.to_utc(aware, 8) == aware
+    # a failing table prints a traceback, no row values, and the exit code stays 1
+    import contextlib
+    import io
+    w3, real = World(), fs.sync_full
+    fs.sync_full = lambda *x: (_ for _ in ()).throw(TypeError("boom"))  # any bug inside a table's run
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            code = fs.command(argparse_ns("full", accept="salesorder"), w3.cfg, CAT, MAP, w3.src, w3.st)
+    finally:
+        fs.sync_full = real
+    text = out.getvalue()
+    assert code == 1 and "FAILED: TypeError: boom" in text and "traceback (no values)" in text and 'File "' in text and "ABC123" not in text, text
+    print("naive/aware OK: epoch with or without a zone, naive and aware datetimes, DATE keeps its day, cutoff round-trips, traceback printed")
+
+
+def argparse_ns(command, **k):
+    import argparse
+
+    return argparse.Namespace(command=command, tables=k.get("tables", "salesorder"), accept_missing=k.get("accept", ""), keep_dropped=False)
+
+
 def check_no_marker_incremental():
     """A table without a marker is not read every 5 minutes: the nightly reconcile covers it, and only it may delete."""
     w = World()
@@ -622,5 +676,6 @@ if __name__ == "__main__":
     check_deletes_and_locks()
     check_safeguards()
     check_command()
+    check_naive_aware()
     check_no_marker_incremental()
     print("\nfirebird-sync tests OK")

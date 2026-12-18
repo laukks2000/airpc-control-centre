@@ -26,6 +26,7 @@ import os
 import socket
 import sys
 import time
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -66,13 +67,28 @@ def load_config(path):
     return cfg
 
 
+def to_utc(v, off=0.0):
+    """An aware UTC datetime, the only form used inside. Firebird's datetimes are naive and server-local (UTC + `off` hours);
+    anything with a zone (a "Z" or +08:00 epoch, a driver that returns aware values) is just converted."""
+    if isinstance(v, str):
+        v = dt.datetime.fromisoformat(v[:-1] + "+00:00" if v.endswith("Z") else v)
+    if v.tzinfo is None:
+        return (v - dt.timedelta(hours=off)).replace(tzinfo=dt.UTC)
+    return v.astimezone(dt.UTC)
+
+
+def utc_stamp(v, off=0.0):
+    """The form state files keep for `last_full`: UTC, no zone, with a trailing Z (unchanged from before)."""
+    return to_utc(v, off).replace(tzinfo=None).isoformat() + "Z"
+
+
 def marker_scale(cfg):
     """(epoch, units per second, server UTC offset in hours) for LASTMODIFIED. Not guessed: the run refuses without it."""
     m = cfg.get("marker_epoch_tz")
     try:
         if not isinstance(m, dict) or m["unit"] not in ("s", "ms"):
             raise ValueError
-        return dt.datetime.fromisoformat(m["epoch"]), (1000 if m["unit"] == "ms" else 1), float(m["utcOffsetHours"])
+        return to_utc(m["epoch"]), (1000 if m["unit"] == "ms" else 1), float(m["utcOffsetHours"])
     except (ValueError, KeyError, TypeError):
         sys.exit('marker_epoch_tz is missing or wrong. Set {"epoch": "<UTC time of marker 0, ISO>", "unit": "s"|"ms", '
                  '"utcOffsetHours": <server clock minus UTC>} after the DBA confirms what LASTMODIFIED counts.')
@@ -81,7 +97,7 @@ def marker_scale(cfg):
 def marker_of(naive_server_time, cfg):
     """A Firebird CURRENT_TIMESTAMP in LASTMODIFIED's units."""
     epoch, per_sec, off = marker_scale(cfg)
-    return int((naive_server_time - dt.timedelta(hours=off) - epoch).total_seconds() * per_sec)
+    return int((to_utc(naive_server_time, off) - epoch).total_seconds() * per_sec)
 
 
 def make_storage(cfg):
@@ -103,7 +119,9 @@ def typed_value(v, t, off):
     if isinstance(v, bytes):
         v = v.decode("utf-8", "replace")
     if isinstance(v, dt.datetime):
-        u = v.astimezone(dt.UTC) if v.tzinfo else v.replace(tzinfo=dt.UTC) - dt.timedelta(hours=off)
+        if t == "DATE":
+            return v.date()  # a calendar day is not an instant: no time zone moves it
+        u = to_utc(v, off)
         if t == "STRING":
             return u.strftime("%Y-%m-%dT%H:%M:%S.000Z")  # the API's format; shortcut: milliseconds are always .000
         v = u
@@ -348,8 +366,7 @@ def sync_full(t, src, storage, cfg, ecfg):
     ec.merge(storage, ecfg, t.spec, t.endpoint, deleted, t.key_type, keep=keep_columns(t), tally=carried)
     tally["carry"] = {n: v for n, v in carried.items() if v["cols"]}
     keep_sidecar(storage, ecfg, t)
-    utc = u_naive - dt.timedelta(hours=marker_scale(cfg)[2])
-    state = {**state, "last_full": utc.isoformat() + "Z", "cutoff": None if u is None else u - overlap,
+    state = {**state, "last_full": utc_stamp(u_naive, marker_scale(cfg)[2]), "cutoff": None if u is None else u - overlap,
              "run_id": ec.RUN_ID, "mode": "full", "recent": {}}
     save_state(storage, spath, state, etag)
     tally["upserts"] = tally["inserted"] + tally["updated"]
@@ -463,8 +480,7 @@ def collect_changes(mode, t, src, storage, cfg, ecfg, run_id, lock):
             warnings.append(warn)
         tally["deleted"] = len(deleted)
         window = (None, u)
-        utc = u_naive - dt.timedelta(hours=marker_scale(cfg)[2])
-        new.update({"last_full": utc.isoformat() + "Z", "cutoff": None if u is None else u - overlap})
+        new.update({"last_full": utc_stamp(u_naive, marker_scale(cfg)[2]), "cutoff": None if u is None else u - overlap})
     say_bad(t, bad, warnings)
     tally["upserts"] = len(found)
     files = write_change_files(t, storage, ecfg, run_id, found, deleted, window, warnings)
@@ -649,6 +665,12 @@ def show(t, mode, r):
         print("   WARNING:", w)
 
 
+def show_traceback(ex):
+    """Where it failed: the call chain only (file, line, function, source line), never the values in the exception."""
+    print("   traceback (no values):")
+    print("".join("   " + ln for ln in traceback.format_tb(ex.__traceback__)).rstrip())
+
+
 def command(a, cfg, catalog, tmap, src, storage):
     names = pick(tmap, a.tables)
     ecfg = {"base_path": cfg["erpRawPath"]}
@@ -686,6 +708,7 @@ def command(a, cfg, catalog, tmap, src, storage):
                 continue
             except Exception as ex:  # noqa: BLE001 - one bad table must not stop the rest; the state stays as it was
                 print(f"   FAILED: {type(ex).__name__}: {str(ex)[:300]}")
+                show_traceback(ex)
                 failed += 1
                 continue
             if r:
@@ -703,6 +726,8 @@ def command(a, cfg, catalog, tmap, src, storage):
     for t, r in run_changes(a.command, ts, src, storage, cfg, ecfg):
         if isinstance(r, Exception):
             print(f"-> {t.name} ({a.command}) {'STOPPED' if isinstance(r, (Stop, StateConflict)) else 'FAILED'}: {type(r).__name__}: {str(r)[:300]}")
+            if not isinstance(r, (Stop, StateConflict)):
+                show_traceback(r)
             failed += 1
         elif r:
             print(f"-> {t.name} ({a.command})")
