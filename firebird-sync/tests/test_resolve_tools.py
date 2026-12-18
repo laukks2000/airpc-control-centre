@@ -1,0 +1,238 @@
+"""Offline checks for the resolve rules added with verify_rules.py and compare_full.py: a dropped Firebird-only column
+that a derive reads, concat, the gate, carry/api values kept by a full load, the verifier and the 1:1 comparison.
+
+Run:  uv run python firebird-sync/tests/test_resolve_tools.py      (no Firebird, ERP, Azure or Databricks access)
+"""
+
+import argparse
+import csv
+import os
+import sys
+import tempfile
+from decimal import Decimal as D
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+import pyarrow as pa
+import test_firebird_sync as T  # the fake Firebird and the harness
+
+import compare_full
+import fb_map
+import verify_rules
+
+ec, CAT, MAP, HERE = T.ec, T.CAT, T.MAP, T.HERE
+MAP_PATH = os.path.join(HERE, "..", "firebird_map.json")
+
+
+def add_column(w, table, col, fn):
+    """Put a string column into a base file, as an earlier API load would have (carry and api columns live there)."""
+    t = ec.read_parquet(w.st, f"erp_raw/{table}.parquet")
+    vals = [fn(r) for r in t.to_pylist()]
+    if col in t.column_names:
+        t = t.drop_columns([col])
+    ec.write_parquet(w.st, f"erp_raw/{table}.parquet", t.append_column(col, pa.array(vals, type=pa.string())))
+
+
+# ---------------------------------------------------------------- 1. a Firebird-only column: dropped, still readable by a derive
+def check_drop_and_concat():
+    def edit(t):
+        t["salesorder"]["drop"] = ["ZZ_EXTRA"]
+        t["salesorder"]["resolve"]["shipper"] = {"derive": {"op": "concat", "args": ["docno", "zz_extra"], "sep": "|"}, "verify": True}
+
+    m = T.custom_map(edit)
+    assert m["salesorder"]["hidden"] == {"zz_extra"}
+    w = T.World(tmap=m)
+    w.db.execute("UPDATE SL_SO SET ZZ_EXTRA=NULL WHERE DOCKEY=2")
+    w.run("full")
+    rows = {r["dockey"]: r for r in w.table()}
+    assert rows[1]["shipper"] == "SO-1|x" and rows[3]["shipper"] == "ABC123|x", "concat: text without CHAR padding"
+    assert rows[2]["shipper"] is None, "concat is NULL-safe: a NULL input gives NULL, not 'SO-2|None'"
+    assert "zz_extra" not in rows[1], "the dropped Firebird-only column was written"
+    # the report does not list it as an extra column, and the gate does not need a rule for it
+    cols = [c["name"].upper() for c in CAT["salesorder"]["columns"]] + ["ZZ_EXTRA"]
+    assert "zz_extra" not in fb_map.report_one(m["salesorder"], cols)["extra"]
+    # derive ops: concat details
+    d = fb_map.derive
+    c = {"op": "concat", "args": ["a", "b"], "sep": ","}
+    assert d(c, {"a": D("3.100000"), "b": D("101.5")}) == "3.100000,101.5" and d(c, {"a": 3.5, "b": "x  "}) == "3.5,x"
+    assert d(c, {"a": None, "b": D(1)}) is None and d({"op": "concat", "args": ["a", "b"]}, {"a": "x", "b": "y"}) == "xy"
+    assert d({"op": "concat", "args": ["a", "b"], "sep": ", "}, {"a": D("1E-7"), "b": 2}) == "0.0000001, 2", "no exponent notation"
+    # bad rules are refused at load
+    for why, fix in {
+        "derive reading a Firebird column the map does not drop": lambda t: t["salesorder"]["resolve"]["shipper"]["derive"]["args"].append("zz_other"),
+        "concat with a non-text separator": lambda t: t["salesorder"]["resolve"]["shipper"]["derive"].update({"sep": 1}),
+        "sep on an add": lambda t: t["salesorder"]["resolve"]["shipper"]["derive"].update({"op": "add", "sep": ","}),
+        "api or carry on a line table without dtlkey/autokey": lambda t: no_line_key(t),
+    }.items():
+        try:
+            T.custom_map(lambda t, fix=fix: (edit(t), fix(t)))
+            raise SystemExit(f"{why} was accepted")
+        except fb_map.MapError:
+            pass
+    # --keep-dropped: trial folders only, and then the column IS written (for verify_rules.py --inputs)
+    ns = lambda **k: argparse.Namespace(command="full", tables="salesorder", accept_missing="salesorder", keep_dropped=True, **k)
+    w2 = T.World(tmap=T.custom_map(edit))
+    assert T.fs.command(ns(), w2.cfg, CAT, w2.map, w2.src, w2.st) == 2 and not w2.st.exists("erp_raw/salesorder.parquet"), "kept in the real folder"
+    trial = {**w2.cfg, "erpRawPath": "erp_raw_trial"}
+    assert T.fs.command(ns(), trial, CAT, w2.map, w2.src, w2.st) == 0
+    assert ec.read_parquet(w2.st, "erp_raw_trial/salesorder.parquet").to_pylist()[0]["zz_extra"] == "x"
+    print("drop OK: a Firebird-only column is read for a derive and never written; concat is NULL-safe; bad rules refused; --keep-dropped trial only")
+
+
+def no_line_key(t):
+    name = next(n for n, e in MAP.items() if e["kind"] == "line" and not {"dtlkey", "autokey"} & set(e["erp_columns"]))
+    col = next(c for c in MAP[name]["erp_columns"] if not c.startswith("_") and c not in (MAP[name]["parent"]["column"],))
+    t[name].setdefault("resolve", {})[col] = {"carry": True}
+
+
+# ---------------------------------------------------------------- 2. the gate, with the rules of the real map
+def check_gate():
+    t = "customer_sdsbranch"
+    e = MAP[t]
+    cols = [c["name"].upper() for c in CAT["customer"]["children"]["sdsbranch"]["columns"] if c["name"] != "geocoordinate"] + ["GEOLAT", "GEOLONG"]
+    rep = fb_map.report_one(e, cols)
+    assert rep["missing"] == [] and rep["extra"] == [] and rep["resolved"] == {"geocoordinate": "derive"} and rep["verify"] == ["geocoordinate"]
+    assert not fb_map.gate(MAP, {t: rep}, [t], set()), "a column with a rule must pass"
+    bare = fb_map.report_one({**e, "resolve": {}, "unwritten": frozenset()}, cols)
+    assert bare["missing"] == ["geocoordinate"]
+    assert fb_map.gate(MAP, {t: bare}, [t], set()), "a column with no rule must block the full load"
+    assert not fb_map.gate(MAP, {t: bare}, [t], {t}), "--accept-missing stays an override"
+    pend = {(c, tuple(tabs)) for c, _, _, tabs in fb_map.pending_rules(MAP)}
+    assert ("geocoordinate", ("customer_sdsbranch", "supplier_sdsbranch")) in pend
+    assert ("amountwithtax", tuple(sorted(n for n, x in MAP.items() if "amountwithtax" in x["resolve"]))) in pend
+    print("gate OK: resolved column passes, unresolved blocks, --accept-missing overrides; --check-map lists the rules to verify")
+
+
+# ---------------------------------------------------------------- 3. full load: carry and api columns keep the stored value
+def check_full_keeps_carry():
+    w = T.World()
+    w.run("full")
+    add_column(w, "salesorder", "docnosetkey", lambda r: f"D{r['dockey']}")
+    add_column(w, "salesorder_sdsdocdetail", "companyitemcode", lambda r: f"C{r['dtlkey']}")
+    for table in ("salesorder", "salesorder_sdsdocdetail"):
+        add_column(w, table, "_row_hash", lambda r: "hash-written-by-the-api-sync")  # every row looks changed to the first full
+    r = w.run("full")
+    assert r["updated"] == 5 and r["inserted"] == 0, r
+    assert r["carry"]["salesorder"] == {"cols": ["docnosetkey", "im_scan_autokey"], "kept": 5, "rows": 5}, r["carry"]
+    assert r["carry"]["salesorder_sdsdocdetail"]["kept"] == 10 and r["carry"]["salesorder_sdsdocdetail"]["rows"] == 10
+    assert sorted(x["docnosetkey"] for x in w.table()) == [f"D{k}" for k in range(1, 6)], "a re-written key lost its carry value"
+    assert sorted(x["companyitemcode"] for x in w.table("salesorder_sdsdocdetail")) == sorted(f"C{10 * k + j}" for k in range(1, 6) for j in (1, 2))
+    # one order edited, one new: the edited keeps its values (lines by dtlkey), the new one is NULL
+    w.db.execute("UPDATE SL_SO SET DOCNO='ABC124' WHERE DOCKEY=3")
+    w.db.execute("UPDATE SL_SODTL SET QTY='9' WHERE DTLKEY=31")
+    w.db.execute("INSERT INTO SL_SO VALUES (6, 'SO-6', '2025-06-01', '100.5', 1, ?, 0, 'x')", (w.u - 5,))
+    w.db.execute("INSERT INTO SL_SODTL VALUES (61, 6, 1, 'I1', '5', '100', '6')")
+    r = w.run("full")
+    assert (r["inserted"], r["updated"]) == (1, 1) and r["carry"]["salesorder"]["kept"] == 1 and r["carry"]["salesorder"]["rows"] == 2, r["carry"]
+    heads = {x["dockey"]: x for x in w.table()}
+    assert heads[3]["docno"] == "ABC124" and heads[3]["docnosetkey"] == "D3" and heads[6]["docnosetkey"] is None
+    lines = {x["dtlkey"]: x for x in w.table("salesorder_sdsdocdetail")}
+    assert lines[31]["companyitemcode"] == "C31" and lines[32]["companyitemcode"] == "C32" and lines[61]["companyitemcode"] is None
+    # nothing stored (a trial folder): every carry column is NULL, and the report line says so
+    w2 = T.World()
+    r = w2.run("full")
+    assert r["carry"]["salesorder"] == {"cols": ["docnosetkey", "im_scan_autokey"], "kept": 0, "rows": 5}
+    assert {x["companyitemcode"] for x in w2.table("salesorder_sdsdocdetail")} == {None}
+    print("full OK: carry/api columns keep the stored value for a key already in the file (lines by dtlkey), NULL for a new key; reported")
+
+
+# ---------------------------------------------------------------- 4. verify_rules.py on a synthetic file
+def check_verify_rules():
+    root = tempfile.mkdtemp()
+    st = ec.LocalStorage(root)
+    n = 40
+    dec = pa.decimal128(38, 10)
+    amount, tax = [D(100 + i) for i in range(n)], [D("6.5")] * n
+    with_tax = [a + t for a, t in zip(amount, tax, strict=True)]
+    with_tax[3] = with_tax[3] + D("0.004")  # equal at 2 decimals: rounding only
+    with_tax[5] = None  # NULL against a value
+    with_tax[7] = D(1)  # a real mismatch
+    ec.write_parquet(st, "erp_raw/salesorder_sdsdocdetail.parquet", pa.table({
+        "dtlkey": pa.array(range(n), pa.int64()), "amount": pa.array(amount, dec), "taxamt": pa.array(tax, dec),
+        "localamount": pa.array(amount, dec), "localtaxamt": pa.array([D(0)] * n, dec), "amountwithtax": pa.array(with_tax, dec)}))
+    geo = ["3.1,101.5", "3.2,101.6", None]
+    ec.write_parquet(st, "erp_raw/customer_sdsbranch.parquet", pa.table({
+        "dtlkey": pa.array([1, 2, 3], pa.int64()), "geocoordinate": pa.array(geo, pa.string())}))
+    ec.write_parquet(st, "trial/customer_sdsbranch.parquet", pa.table({  # what `full --keep-dropped` writes: the Firebird-only columns
+        "dtlkey": pa.array([1, 2, 3], pa.int64()), "geolat": pa.array(["3.1", "3.2", None]), "geolong": pa.array(["101.5", "101.6", None])}))
+    out = tempfile.mkdtemp()
+    a = argparse.Namespace(map=MAP_PATH, path="erp_raw", sample=1000, csv=os.path.join(out, "v.csv"), inputs=None,
+                           tables="salesorder_sdsdocdetail,customer_sdsbranch,journalentry_sdsdocdetail")
+    said = []
+    res = verify_rules.run(a, st, say=said.append)
+    by = {(r["table"], r["candidate"]): r for r in res}
+    mine = by[("salesorder_sdsdocdetail", "map rule")]
+    assert (mine["compared"], mine["matched"], mine["mismatched"], mine["null_mismatch"], mine["rounding_only"]) == (n, n - 3, 1, 1, 1), mine
+    assert by[("salesorder_sdsdocdetail", "amount")]["matched"] == 0 and by[("salesorder_sdsdocdetail", "localamount+localtaxamt")]["matched"] == 0
+    assert not [k for k in by if k[0] == "customer_sdsbranch"], "a candidate that needs geolat ran without --inputs"
+    assert any("skipped: needs ['geolat', 'geolong']" in s for s in said) and any("stored examples: '3.1,101.5'" in s for s in said)
+    assert any("dtlkey=7: stored Decimal('1.0000000000')" in s for s in said), "the mismatching key and both values are shown"
+    a.inputs = "trial"
+    said.clear()
+    res = verify_rules.run(a, st, say=said.append)
+    by = {(r["table"], r["candidate"]): r for r in res}
+    assert by[("customer_sdsbranch", "map rule")]["matched"] == 3 and by[("customer_sdsbranch", '"lat, long"')]["matched"] == 1  # only the NULL row
+    assert any("100%" in s and "geocoordinate" in s for s in said)
+    with open(a.csv) as f:
+        rows = list(csv.DictReader(f))
+    assert set(rows[0]) == {"table", "column", "candidate", "compared", "matched", "mismatched", "null_mismatch", "rounding_only"}
+    print("verify OK: exact / rounding / NULL / real mismatch counted apart, candidates compared, first mismatching keys shown, inputs joined by key")
+
+
+# ---------------------------------------------------------------- 5. compare_full.py
+def check_compare_full():
+    entry = MAP["salesorder"]  # key dockey; rules: changed (drop), docnosetkey and im_scan_autokey (carry)
+    keys = [1, 2, 3, 4]
+
+    def table(**over):
+        cols = {"dockey": pa.array(keys, pa.int64()), "docno": pa.array(["A", "B", "C", "D"]),
+                "docamt": pa.array([D(1), D(2), D(3), D(4)], pa.decimal128(38, 10)),
+                "docnosetkey": pa.array(["x", "y", None, None]), "_row_hash": pa.array(["h"] * 4)}
+        cols.update(over)
+        return pa.table(cols)
+
+    api = table(changed=pa.array(["0"] * 4))
+    trial = table(docnosetkey=pa.array([None] * 4), _row_hash=pa.array(["other recipe"] * 4))  # carry NULL, no `changed`, other hash
+    said = []
+    _, why = compare_full.compare("salesorder", entry, api, trial, said.append)
+    assert why == [], why
+    assert any("docnosetkey: rule carry, not compared; 4 of 4 NULL" in s for s in said) and any("changed: rule drop" in s for s in said)
+    cases = {
+        "an extra column": (trial.append_column("zz", pa.array([1, 2, 3, 4])), "columns only in the trial: ['zz']"),
+        "a column the API file has and the trial lacks": (trial.drop_columns(["docno"]), "columns only in the API file: ['docno']"),
+        "a type change": (table(docnosetkey=pa.array([None] * 4), docamt=pa.array([1.0, 2.0, 3.0, 4.0])), "type of docamt"),
+        "a value diff": (table(docnosetkey=pa.array([None] * 4), docno=pa.array(["A", "B", "X", "D"])), "docno: 1 rows differ"),
+        "a NULL against a value": (table(docnosetkey=pa.array([None] * 4), docno=pa.array(["A", None, "C", "D"])), "docno: 1 rows differ"),
+        "a decimal diff": (table(docnosetkey=pa.array([None] * 4), docamt=pa.array([D(1), D(2), D("3.0000000001"), D(4)], pa.decimal128(38, 10))), "docamt: 1 rows differ"),
+        "a missing key": (trial.slice(0, 3), "keys only in one side: 1 API, 0 trial"),
+        "another column order": (trial.select(["docno", "dockey", "docamt", "docnosetkey", "_row_hash"]), "column order differs"),
+        "duplicate keys": (pa.concat_tables([trial, trial.slice(0, 1)]), "duplicate keys in: ['trial']"),
+    }
+    for name, (bad, expect) in cases.items():
+        _, why = compare_full.compare("salesorder", entry, api, bad, lambda *a: None)
+        assert any(expect in x for x in why), f"{name}: expected {expect!r}, got {why}"
+    # the whole command: files in, compare_<table>.csv out, PASS / FAIL
+    st = ec.LocalStorage(tempfile.mkdtemp())
+    ec.write_parquet(st, "erp_raw/salesorder.parquet", api)
+    ec.write_parquet(st, "erp_raw_trial/salesorder.parquet", trial)
+    a = argparse.Namespace(map=MAP_PATH, api="erp_raw", trial="erp_raw_trial", tables="salesorder")
+    here = os.getcwd()
+    os.chdir(tempfile.mkdtemp())
+    try:
+        assert compare_full.run(a, st, say=lambda *x: None) == {"salesorder": []}
+        with open("compare_salesorder.csv") as f:
+            assert {r["column"]: r for r in csv.DictReader(f)}["docnosetkey"]["trial_null"] == "4"
+        ec.write_parquet(st, "erp_raw_trial/salesorder.parquet", trial.append_column("zz", pa.array([1, 2, 3, 4])))
+        assert compare_full.run(a, st, say=lambda *x: None)["salesorder"]
+    finally:
+        os.chdir(here)
+    print("compare OK: PASS on a 1:1 file (carry/api/drop columns listed apart); extra column, type, value, NULL, decimal, key, order, duplicates all FAIL")
+
+
+if __name__ == "__main__":
+    check_drop_and_concat()
+    check_gate()
+    check_full_keeps_carry()
+    check_verify_rules()
+    check_compare_full()
+    print("\nresolve tools tests OK")

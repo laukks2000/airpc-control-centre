@@ -99,15 +99,53 @@ Per table, `"resolve": {"<erp_raw column>": rule}`; exactly one rule per column:
 |---|---|
 | `{"drop": true}` | not written |
 | `{"derive": {"op": "add"\|"sub"\|"mul"\|"coalesce", "args": ["col", 2, ...]}}` | computed from the row's typed values (Decimal; NULL in → NULL out; no eval). In the hash |
+| `{"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}}` | text join, numbers as plain digits, CHAR padding removed; any NULL input → NULL. `sep` defaults to "" |
 | `{"lookup": {"firebird_table": T, "match": {"T_COL": "erp_col"}, "value": "T_COL"}}` | read in the same snapshot with an IN list per page (never `SY_*`/`REG*`). One match = the value; none or several = NULL, counted in the run's warnings. In the hash |
 | `{"api": true}` | filled by the API top-up. Not written, not in the hash; Databricks never overwrites it from Firebird rows |
 | `{"carry": true}` | not written; Databricks keeps the stored value. Reported as unresolved |
 
+**A Firebird-only column** (e.g. `GEOLAT`, `GEOLONG`, `ROWVER`) is excluded from the output with the table-level
+`"drop": ["GEOLAT", ...]` (Firebird names). A derive rule may still read it (`"args": ["geolat", "geolong"]`): it is read, used, never written
+and never hashed. `--map-report` does not list a dropped column as an extra.
+
 Any rule may add `"verify": true`: it is listed in `--map-report` but does not block a load (unlike the table-level
-`"verify": true`, which does). Seeded for `salesorder`: `changed` → drop (header and lines); `amountwithtax` → derive
-`add(amount, taxamt)` (lines); `companyitemcode` (lines), `docnosetkey`, `im_scan_autokey` → carry, verify. **No rule uses `api` yet.**
+`"verify": true`, which does). Seeded, all `verify` (`--check-map` lists each with what it needs): `amountwithtax` → derive `add(amount, taxamt)` in 20 line tables;
+`companyitemcode` (18 line tables), `sdsserialnumber` (11), `unitcost` (stockissue lines), `rate`, `sqty` (itemtemplate lines),
+`docnosetkey`, `im_scan_autokey` (salesorder) → carry; `geocoordinate` → derive concat(geolat, geolong, ",") in customer/supplier branch;
+`changed` → drop. **`localcrwithtax` / `localdrwithtax` (journalentry lines) have NO rule on purpose**: the full load of that table stays blocked
+until `verify_rules.py` shows a candidate that matches. **No rule uses `api` yet.**
 Note `changed`, `docnosetkey`, `im_scan_autokey` are not in `erp_catalog.json`: they are extra fields the API returned, stored in
 Databricks. The audit found 82 mapped tables unchecked: run `--map-report --all`, `api_sample.py`, `resolve_suggest.py`, review.
+
+### What `full` does with carry and api columns
+
+When a table is re-written over an existing file (the first `full` over the API's file re-writes every row, because the row hash differs):
+a key already in the file **keeps the stored value** of its carry/api columns (lines are matched by `dtlkey`/`autokey`); a **new key gets NULL**.
+Nothing stored (a trial folder) means NULL everywhere. Each run prints it, e.g. `carry/api columns companyitemcode: kept the stored value on
+9,990 of 10,000 rows written, NULL on the other 10`. The columns are also listed in `_changes/_columns/<table>.json` for Databricks.
+
+### Checking a rule and a whole table against the API file (offline, read only, you run them)
+
+```
+# 1. does a derive rule give what the API file holds? (sample of 20,000 rows per table; every candidate formula; first 5 mismatching keys)
+uv run --with pyarrow --with azure-identity --with azure-storage-file-datalake python verify_rules.py --config site.json
+uv run --with pyarrow python verify_rules.py --local <folder holding erp_raw/>            # no Azure
+#    -> verify_rules.csv (table, column, candidate, compared, matched, mismatched, null_mismatch, rounding_only)
+#    geocoordinate needs geolat/geolong, which the API file lacks: make a trial of the branch tables first (step 2, with --keep-dropped), then
+uv run --with pyarrow --with azure-identity --with azure-storage-file-datalake python verify_rules.py --config site.json --tables customer_sdsbranch,supplier_sdsbranch --inputs erp_raw_trial
+
+# 2. trial of one table in a scratch folder: set "erpRawPath": "erp_raw_trial" in site.json (only firebird_pilot is refused), then
+py firebird_sync.py --config site.json full --tables salesorder
+uv run --with pyarrow --with azure-identity --with azure-storage-file-datalake python compare_full.py --config site.json --api erp_raw --trial erp_raw_trial
+#    -> compare_salesorder.csv, compare_salesorder_sdsdocdetail.csv and PASS / FAIL per table
+```
+
+`compare_full.py` joins on `dockey`/`dtlkey` and reports rows per side, keys on one side only, columns only on one side, column order, types,
+and per column how many rows differ (three examples on the console). Columns with a carry/api/drop rule are not compared: they are listed with
+how many are NULL in the trial. PASS needs identical columns, order, types, keys and values. Keys differ when either side changed after the
+other was written: compare right after both ran. `full --keep-dropped` (trial folders only; erpRawPath must contain "trial") also writes the
+dropped Firebird-only columns so `verify_rules.py --inputs` can read them; such a folder fails `compare_full` on purpose. To adopt a rule: paste the
+JSON `verify_rules.py` prints, then remove `"verify"`.
 
 ## Databricks: `apply_changes` (engine/databricks_load.py)
 
@@ -163,6 +201,7 @@ If those change there, change them here too, or the base files will disagree. On
 ```
 uv run python firebird-sync/tests/test_firebird_sync.py     # server side
 uv run python firebird-sync/tests/test_api.py               # API top-up, discovery scripts
+uv run python firebird-sync/tests/test_resolve_tools.py     # drop/concat, gate, carry kept by full, verify_rules.py, compare_full.py
 uv run python firebird-sync/tests/test_apply_changes.py     # Databricks side: manifests as the server writes them (imports engine/databricks_load.py)
 ```
 

@@ -394,7 +394,7 @@ def check_resolve_rules():
     cols = [c["name"].upper() for c in CAT["salesorder"]["children"]["sdsdocdetail"]["columns"]]
     line = MAP["salesorder_sdsdocdetail"]
     rep = fb_map.report_one(line, [c for c in cols if c not in ("AMOUNTWITHTAX", "COMPANYITEMCODE")])
-    assert rep["missing"] == [] and rep["resolved"] == {"amountwithtax": "derive", "changed": "drop", "companyitemcode": "carry"} and rep["verify"] == ["companyitemcode"]
+    assert rep["missing"] == [] and rep["resolved"] == {"amountwithtax": "derive", "changed": "drop", "companyitemcode": "carry"} and rep["verify"] == ["amountwithtax", "companyitemcode"]
     assert not fb_map.gate(MAP, {"salesorder_sdsdocdetail": rep}, ["salesorder_sdsdocdetail"], set())
     bare = fb_map.report_one({**line, "resolve": {}, "unwritten": frozenset()}, [c for c in cols if c != "AMOUNTWITHTAX"])
     assert bare["missing"] == ["amountwithtax"] and fb_map.gate(MAP, {"salesorder_sdsdocdetail": bare}, ["salesorder_sdsdocdetail"], set())
@@ -561,7 +561,7 @@ def check_command():
 
     w = World()
     w.db.execute("CREATE TABLE WHTAX (AUTOKEY INTEGER, LASTMODIFIED INTEGER)")  # a VERIFY table
-    ns = lambda c, **k: argparse.Namespace(command=c, tables=k.get("tables", "salesorder"), accept_missing=k.get("accept", ""))
+    ns = lambda c, **k: argparse.Namespace(command=c, tables=k.get("tables", "salesorder"), accept_missing=k.get("accept", ""), keep_dropped=k.get("keep", False))
     assert fs.command(ns("full"), w.cfg, CAT, MAP, w.src, w.st) == 2, "a full load started with unaccepted missing columns"
     assert not w.st.exists("erp_raw/salesorder.parquet")
     assert fs.command(ns("full", accept="salesorder"), w.cfg, CAT, MAP, w.src, w.st) == 0  # accepts its lines too

@@ -193,7 +193,8 @@ def resolve_row(t, tname, entry, row, raw, lk, bad):
         typ = t.types[tname].get(col)
         if r["kind"] == "derive":
             try:
-                row[col] = ec.convert(fb_map.derive(r["derive"], row), typ)
+                seen = {**{h: raw.get(h) for h in entry["hidden"]}, **row}  # a dropped Firebird column is read, never written
+                row[col] = ec.convert(fb_map.derive(r["derive"], seen), typ)
             except (ValueError, decimal.InvalidOperation, TypeError, OverflowError):
                 row[col] = None
                 bad[f"{col} (derive)"] = bad.get(f"{col} (derive)", 0) + 1
@@ -212,12 +213,17 @@ def resolve_row(t, tname, entry, row, raw, lk, bad):
                 bad[label] = bad.get(label, 0) + 1
 
 
+def visible(entry, cols):
+    """`cols` without the Firebird-only columns the map drops (they were read only as input of a derive rule)."""
+    return [c for c in cols if c["name"] not in entry["hidden"]]
+
+
 def build(t, rows, lines, lk, bad):
     """(keys, headers, fresh hashes, detail) from raw rows: typed, rules applied, grouped by parent, hashed."""
-    hcols = ec.columns_for(rows, t.head_cols, [])
+    hcols = visible(t.head, ec.columns_for(rows, t.head_cols, []))
     kids = {}
     for cn, cs in t.spec["children"].items():
-        ccols = ec.columns_for(lines.get(cn, []), t.line_cols[cn], [])
+        ccols = visible(t.lines[cn], ec.columns_for(lines.get(cn, []), t.line_cols[cn], []))
         pcol = t.lines[cn]["parent"]["column"]
         for r in lines.get(cn, []):
             row = typed_row(r, ccols, t.off, bad)
@@ -261,12 +267,17 @@ def save_state(storage, path, state, etag):
         raise StateConflict(f"{path} was changed by another writer: this table stops and keeps the old state.")
 
 
+def keep_columns(t):
+    """{table: [columns]} of the api and carry columns: Firebird has no value for them, the stored one is kept."""
+    pairs = [(t.name, t.head)] + [(c["table"], e) for c, e in zip(t.spec["children"].values(), t.lines.values(), strict=True)]
+    keep = {n: sorted(c for c, r in e["resolve"].items() if r["kind"] in ("api", "carry")) for n, e in pairs}
+    return {n: cols for n, cols in keep.items() if cols}
+
+
 def keep_sidecar(storage, ecfg, t):
     """Tell Databricks which columns of each base file it must never overwrite (api and carry ones: Firebird has no value)."""
-    for tname, entry in [(t.name, t.head)] + [(c["table"], e) for c, e in zip(t.spec["children"].values(), t.lines.values(), strict=True)]:
-        keep = sorted(c for c, r in entry["resolve"].items() if r["kind"] in ("api", "carry"))
-        if keep:
-            storage.write(f"{changes.root(ecfg)}/_columns/{tname}.json", json.dumps({"keep": keep}).encode())
+    for tname, keep in keep_columns(t).items():
+        storage.write(f"{changes.root(ecfg)}/_columns/{tname}.json", json.dumps({"keep": keep}).encode())
 
 
 # ---------------------------------------------------------------- full: the historical load (base files, merge())
@@ -332,7 +343,10 @@ def sync_full(t, src, storage, cfg, ecfg):
     if warn:
         warnings.append(warn)
     tally["deleted"] = len(deleted)
-    ec.merge(storage, ecfg, t.spec, t.endpoint, deleted, t.key_type)  # a failure here leaves the state untouched
+    # a failure here leaves the state untouched. carry/api columns: a key already in the file keeps its stored value, a new key gets NULL
+    carried = {}
+    ec.merge(storage, ecfg, t.spec, t.endpoint, deleted, t.key_type, keep=keep_columns(t), tally=carried)
+    tally["carry"] = {n: v for n, v in carried.items() if v["cols"]}
     keep_sidecar(storage, ecfg, t)
     utc = u_naive - dt.timedelta(hours=marker_scale(cfg)[2])
     state = {**state, "last_full": utc.isoformat() + "Z", "cutoff": None if u is None else u - overlap,
@@ -628,6 +642,9 @@ def show(t, mode, r):
         f"inserted {r['inserted']:,} | updated {r['updated']:,} | unchanged {r['unchanged']:,}" if mode in ("full", "reconcile")
         else f"upserts {r['upserts']:,} | unchanged {r['unchanged']:,}") + f" | deleted {r['deleted']:,} | {r['seconds']}s"
           + (f" | {r['manifest']}" if r.get("manifest") else ""))
+    for n, v in r.get("carry", {}).items():  # what full did with the columns Firebird cannot fill
+        print(f"   {n}: carry/api columns {', '.join(v['cols'])}: kept the stored value on {v['kept']:,} of {v['rows']:,} rows written, "
+              f"NULL on the other {v['rows'] - v['kept']:,} (new keys, or no stored file)")
     for w in r["warnings"]:
         print("   WARNING:", w)
 
@@ -649,6 +666,13 @@ def command(a, cfg, catalog, tmap, src, storage):
         if why:
             print("The full load did not start:\n  " + "\n  ".join(why))
             return 2
+    if a.keep_dropped:
+        if a.command != "full" or "trial" not in cfg["erpRawPath"].lower():
+            print("--keep-dropped is for `full` into a trial folder only: erpRawPath must contain 'trial' (e.g. erp_raw_trial).")
+            return 2
+        for e in tmap.values():  # read AND written as plain extra columns; derive rules read them from the row
+            e["drop"], e["hidden"] = [], frozenset()
+        print(f"--keep-dropped: the Firebird-only columns are written into {cfg['erpRawPath']}. That folder is not 1:1 with the API.")
     ts = [Table(e, catalog, tmap, cfg) for e in names]
     failed = 0
     if a.command == "full":
@@ -703,6 +727,9 @@ def main(argv=None):
     p.add_argument("--tables", default="ALL", help="ALL or a comma list of erp_raw tables")
     p.add_argument("--accept-missing", default="", metavar="TABLES",
                    help="full: tables whose erp_raw columns missing in Firebird (and with no resolve rule) were read in --map-report and accepted")
+    p.add_argument("--keep-dropped", action="store_true",
+                   help="full, trial only (erpRawPath must contain 'trial'): also WRITE the Firebird-only columns the map drops, "
+                        "so verify_rules.py --inputs can read them. Never for the real erp_raw")
     p.add_argument("--map-report", action="store_true", help="per table: erp_raw columns missing in Firebird and the reverse. Writes nothing to Azure")
     p.add_argument("--all", action="store_true", help="with --map-report: every mapped table, also written to --csv")
     p.add_argument("--csv", default="map-report.csv", help="with --map-report --all: where to write the CSV")
@@ -716,6 +743,10 @@ def main(argv=None):
         print(f"map OK: {len(tmap)} tables. verify: {sorted(t for t, e in tmap.items() if e['verify'])}")
         print(f"rules: {sum(len(e['resolve']) for e in tmap.values())} resolve rules in {sum(bool(e['resolve']) for e in tmap.values())} tables")
         print(f"not in the map (stay on the API sync): {left}")
+        pend = fb_map.pending_rules(tmap)
+        print(f"\nrules still marked verify ({sum(len(x[3]) for x in pend)} table columns; they do not block a full load):")
+        for col, text, need, tabs in pend:
+            print(f"  {col}: {text}\n      needs: {need}\n      in {len(tabs)}: {', '.join(tabs)}")
         return 0
     if not a.command and not a.map_report:
         p.error("give a command (full, incremental, reconcile, compact) or --map-report")

@@ -130,7 +130,8 @@ class Session:
     def _rows(self, entry, sql, params=()):
         self.cur.execute(sql, list(params))
         names = [erp_column(entry, d[0].strip().upper()) for d in self.cur.description]
-        gone = {erp_column(entry, c) for c in entry["drop"]} | entry["unwritten"]
+        # `hidden` = dropped Firebird columns a derive rule reads: read here, left out of the output by build()
+        gone = ({erp_column(entry, c) for c in entry["drop"]} - entry["hidden"]) | entry["unwritten"]
         # a large text BLOB may arrive as a stream: read it now, while the transaction is open
         return [{n: (v.read() if hasattr(v, "read") else v) for n, v in zip(names, row, strict=True) if n not in gone}
                 for row in self.cur.fetchall()]

@@ -501,9 +501,29 @@ def empty_table(spec_cols, meta):
     ).empty_table()
 
 
-def merge(storage, cfg, spec, endpoint, deleted, key_type):
-    """Fold staged chunks (and deletions) into the current files, then remove the chunks."""
+def carry_over(new, old, key, cols, tally):
+    """`new` plus `cols` copied from the `old` rows with the same `key`; a key not in `old` gets NULL.
+    Used for columns this writer never fills (carry, api): a re-written row keeps the value the file already holds."""
+    cols = [c for c in cols if old is not None and c in old.column_names]
+    if not cols or key not in new.column_names:
+        return new
+    have = {r[key]: r for r in old.select([key, *cols]).to_pylist()}
+    keys = new[key].to_pylist()
+    new = new.select([n for n in new.column_names if n not in cols])
+    for c in cols:
+        new = new.append_column(old.schema.field(c), pa.array([have.get(k, {}).get(c) for k in keys], type=old.schema.field(c).type))
+    tally["kept"] += sum(k in have for k in keys)
+    return new
+
+
+def merge(storage, cfg, spec, endpoint, deleted, key_type, keep=None, tally=None):
+    """Fold staged chunks (and deletions) into the current files, then remove the chunks.
+
+    keep = {table: [columns]}: columns the staged rows do not carry. For a key that is replaced they keep the value
+    the current file holds (lines are matched by dtlkey/autokey); a new key gets NULL. `tally` counts both."""
     key = spec["key"]
+    keep = keep or {}
+    tally = {} if tally is None else tally
     chunks = staged_chunks(storage, cfg, endpoint)
     head_meta = [
         {"name": "_row_hash", "type": "STRING"},
@@ -543,8 +563,10 @@ def merge(storage, cfg, spec, endpoint, deleted, key_type):
 
     # line tables first
     for cname, cspec in spec["children"].items():
-        parts = []
+        parts, old = [], None
         cur_path = current_path(cfg, cspec["table"])
+        lkey = next((k for k in ("dtlkey", "autokey") if any(x["name"] == k for x in cspec["columns"])), None)
+        t_tally = tally.setdefault(cspec["table"], {"cols": keep.get(cspec["table"], []), "kept": 0, "rows": 0})
         if storage.exists(cur_path):
             cur = read_parquet(storage, cur_path)
             parts.append(
@@ -552,19 +574,19 @@ def merge(storage, cfg, spec, endpoint, deleted, key_type):
                     pc.invert(pc.is_in(cur["_parent_key"], value_set=replaced_arr))
                 )
             )
+            if t_tally["cols"] and lkey:
+                old = cur.filter(pc.is_in(cur["_parent_key"], value_set=replaced_arr))
         for chunk_id, files in chunks.items():
             if cspec["table"] not in files:
                 continue
             t = read_parquet(storage, files[cspec["table"]])
             mine = [k for k, c in latest_chunk.items() if c == chunk_id]
             if mine:
-                parts.append(
-                    t.filter(
-                        pc.is_in(
-                            t["_parent_key"], value_set=pa.array(mine, type=pa_key)
-                        )
-                    )
-                )
+                new = t.filter(pc.is_in(t["_parent_key"], value_set=pa.array(mine, type=pa_key)))
+                t_tally["rows"] += new.num_rows
+                if t_tally["cols"] and lkey:
+                    new = carry_over(new, old, lkey, t_tally["cols"], t_tally)
+                parts.append(new)
         schema = union_schema(empty_table(cspec["columns"], child_meta), *parts)
         merged = (
             pa.concat_tables([align(p, schema) for p in parts])
@@ -577,17 +599,22 @@ def merge(storage, cfg, spec, endpoint, deleted, key_type):
         write_parquet(storage, cur_path, merged.sort_by(sort))
 
     # header table last
-    parts = []
+    parts, old = [], None
     cur_path = current_path(cfg, spec["table"])
+    h_tally = tally.setdefault(spec["table"], {"cols": keep.get(spec["table"], []), "kept": 0, "rows": 0})
     if storage.exists(cur_path):
         cur = read_parquet(storage, cur_path)
         parts.append(cur.filter(pc.invert(pc.is_in(cur[key], value_set=replaced_arr))))
+        if h_tally["cols"]:
+            old = cur.filter(pc.is_in(cur[key], value_set=replaced_arr))
     for chunk_id, t in staged_heads:
         mine = [k for k, c in latest_chunk.items() if c == chunk_id]
         if mine:
-            parts.append(
-                t.filter(pc.is_in(t[key], value_set=pa.array(mine, type=pa_key)))
-            )
+            new = t.filter(pc.is_in(t[key], value_set=pa.array(mine, type=pa_key)))
+            h_tally["rows"] += new.num_rows
+            if h_tally["cols"]:
+                new = carry_over(new, old, key, h_tally["cols"], h_tally)
+            parts.append(new)
     schema = union_schema(empty_table(spec["columns"], head_meta), *parts)
     merged = (
         pa.concat_tables([align(p, schema) for p in parts])

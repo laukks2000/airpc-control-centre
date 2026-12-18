@@ -12,7 +12,7 @@ LOWER = re.compile(r"[a-z][a-z0-9_]{0,63}")  # erp_raw column names
 NEVER = {"SY_USER", "SY_PASSKEY", "SY_TOKEN", "SY_SESSION", "REGUSER", "USERS_RIGHT"}  # users, passwords, tokens
 KINDS = ("header", "master", "line")
 RULES = ("drop", "derive", "lookup", "api", "carry")  # what to do with an erp_raw column Firebird does not have
-OPS = {"add", "sub", "mul", "coalesce"}
+OPS = {"add", "sub", "mul", "coalesce", "concat"}  # concat also takes "sep"
 UNWRITTEN = ("drop", "api", "carry")  # never written by a Firebird run, so never in the row hash
 
 
@@ -47,9 +47,11 @@ def _rule(col, r, cols, bad):
         bad(f"resolve.{col}.{k} must be true")
     if k == "derive":
         ok = isinstance(v, dict) and v.get("op") in OPS and isinstance(v.get("args"), list)
-        ok = ok and len(v["args"]) >= (1 if v["op"] == "coalesce" else 2) and set(v) == {"op", "args"}
+        ok = ok and len(v["args"]) >= (1 if v["op"] == "coalesce" else 2)
+        ok = ok and set(v) == {"op", "args"} | ({"sep"} & set(v) if v["op"] == "concat" else set())
+        ok = ok and isinstance(v.get("sep", ""), str)
         if not ok:
-            bad(f"resolve.{col}.derive must be {{op: one of {sorted(OPS)}, args: [column or number, ...]}}")
+            bad(f"resolve.{col}.derive must be {{op: one of {sorted(OPS)}, args: [column or number, ...]}} (concat: + optional sep)")
         for a in v["args"]:
             if isinstance(a, bool) or not (isinstance(a, (int, float)) or (isinstance(a, str) and a in cols and a != col)):
                 bad(f"resolve.{col}.derive: {a!r} is neither a column of this table nor a number")
@@ -65,13 +67,14 @@ def _rule(col, r, cols, bad):
     return {"kind": k, k: v, "verify": bool(r.get("verify"))}
 
 
-def _resolve(e, cols, bad):
+def _resolve(e, cols, inputs, bad):
+    """`inputs` = erp_raw names of Firebird-only columns the map drops: a derive may read them, nothing else may."""
     out = {}
     protected = {e.get("key"), (e.get("parent") or {}).get("column")}
     for col, r in (e.get("resolve") or {}).items():
         if not LOWER.fullmatch(col) or col.startswith("_") or col in protected:
             bad(f"resolve.{col}: not a plain column name (or it is the key or parent column)")
-        out[col] = _rule(col, r, cols, bad)
+        out[col] = _rule(col, r, cols | inputs, bad)
         if out[col]["kind"] in ("derive", "lookup") and col not in cols:  # needs the catalog's type
             bad(f"resolve.{col}: derive and lookup fill a column of erp_catalog.json; {col} is not one")
     for col, r in out.items():  # a rule may read plain columns only, not another rule's result
@@ -132,9 +135,13 @@ def load_map(path, catalog):
             bad("renames must be {FIREBIRD_NAME: erp_raw_name} and drop a list of FIREBIRD_NAMEs")
         if e.get("date_column") and (e["kind"] == "line" or e["date_column"] not in cols):
             bad("date_column must be a date column of a header table")
-        res = _resolve(e, set(cols), bad)
+        inputs = {ren.get(c, c.lower()) for c in drop}
+        res = _resolve(e, set(cols), inputs, bad)
+        read = {a for r in res.values() if r["kind"] == "derive" for a in r["derive"]["args"] if a in inputs}
+        if e["kind"] == "line" and not any(k in cols for k in ("dtlkey", "autokey")) and any(r["kind"] in ("api", "carry") for r in res.values()):
+            bad("api and carry columns of a line table need a line key (dtlkey or autokey) to match the stored lines by")
         out[name] = {**e, "renames": ren, "drop": drop, "verify": bool(e.get("verify")), "endpoint": endpoint,
-                     "erp_columns": cols, "resolve": res,
+                     "erp_columns": cols, "resolve": res, "hidden": frozenset(read),
                      "unwritten": frozenset(c for c, r in res.items() if r["kind"] in UNWRITTEN)}
     for name, e in out.items():  # merge() drops the lines of a changed header from every child table: all must be fed
         if e["kind"] != "line":
@@ -206,12 +213,15 @@ def written(entry, columns):
 
 
 def derive(rule, row):
-    """Value of a derive rule from the row's typed values: Decimal, NULL in -> NULL out (coalesce skips NULLs)."""
+    """Value of a derive rule from the row's values: Decimal (concat: text), any NULL in -> NULL out (coalesce skips NULLs)."""
     vals = [decimal.Decimal(str(a)) if isinstance(a, (int, float)) else row.get(a) for a in rule["args"]]
     if rule["op"] == "coalesce":
         return next((v for v in vals if v is not None), None)
     if any(v is None for v in vals):
         return None
+    if rule["op"] == "concat":  # numbers as plain digits (no exponent), text without CHAR padding
+        return rule.get("sep", "").join(format(v, "f") if isinstance(v, decimal.Decimal) else
+                                        format(decimal.Decimal(str(v)), "f") if isinstance(v, float) else str(v).rstrip() for v in vals)
     with decimal.localcontext() as ctx:
         ctx.prec = 38
         acc = decimal.Decimal(str(vals[0]))
@@ -219,6 +229,25 @@ def derive(rule, row):
             v = decimal.Decimal(str(v))
             acc = acc + v if rule["op"] == "add" else acc - v if rule["op"] == "sub" else acc * v
         return acc
+
+
+NEEDS = {"derive": "run verify_rules.py: the rule must match the API file on every sampled row (then remove \"verify\")",
+         "carry": "no Firebird source known: the stored value is kept and new keys stay NULL. Ask the DBA/ERP vendor, or accept",
+         "api": "filled by the API top-up; check one document with api_sample.py",
+         "lookup": "compare with the API file (compare_full.py) before removing \"verify\"",
+         "drop": "confirm the column is not needed"}
+
+
+def pending_rules(tmap):
+    """Rules still marked verify, grouped: [(column, rule text, what it needs, [tables])]. They do not block a full load."""
+    groups = {}
+    for name, e in tmap.items():
+        for col, r in e["resolve"].items():
+            if r["verify"]:
+                k = r["kind"]
+                text = k + (" " + json.dumps(r[k], separators=(",", ":")) if k in ("derive", "lookup") else "")
+                groups.setdefault((col, text, NEEDS[k]), []).append(name)
+    return [(c, t, n, sorted(v)) for (c, t, n), v in sorted(groups.items())]
 
 
 def gate(tmap, reports, tables, accept):

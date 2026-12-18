@@ -82,7 +82,12 @@
     "column": "dockey"
    },
    "marker": null,
-   "verify": true
+   "verify": true,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true}
+   }
   },
   "cashsales": {
    "firebird_table": "SL_CS",
@@ -99,7 +104,12 @@
     "table": "cashsales",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true}
+   }
   },
   "companycategory": {
    "firebird_table": "COMPANYCATEGORY",
@@ -138,7 +148,11 @@
     "table": "customer",
     "column": "code"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}, "verify": true}
+   },
+   "drop": ["GEOLAT", "GEOLONG"]
   },
   "customer_sdscreditcontrol": {
    "firebird_table": "AR_CUSTOMERCRCTRL",
@@ -159,7 +173,8 @@
     "column": "code"
    },
    "marker": null,
-   "verify": true
+   "verify": true,
+   "drop": ["ROWVER"]
   },
   "customer_sdstariff": {
    "firebird_table": "AR_CUSTOMERTARIFF",
@@ -187,7 +202,10 @@
     "table": "customerdebitnote",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true}
+   }
   },
   "customerinvoice": {
    "firebird_table": "AR_IV",
@@ -204,7 +222,10 @@
     "table": "customerinvoice",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true}
+   }
   },
   "deliveryorder": {
    "firebird_table": "SL_DO",
@@ -221,7 +242,12 @@
     "table": "deliveryorder",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true}
+   }
   },
   "extradeliveryorder": {
    "firebird_table": "SL_ED",
@@ -240,7 +266,11 @@
     "column": "dockey"
    },
    "marker": null,
-   "verify": true
+   "verify": true,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true}
+   }
   },
   "extragoodsreceived": {
    "firebird_table": "PH_EG",
@@ -259,7 +289,11 @@
     "column": "dockey"
    },
    "marker": null,
-   "verify": true
+   "verify": true,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true}
+   }
   },
   "goodsreceived": {
    "firebird_table": "PH_GR",
@@ -276,7 +310,12 @@
     "table": "goodsreceived",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true}
+   }
   },
   "itemtemplate": {
    "firebird_table": "ST_ITEM_TPL",
@@ -294,7 +333,11 @@
     "column": "code"
    },
    "marker": null,
-   "verify": true
+   "verify": true,
+   "resolve": {
+    "rate": {"carry": true, "verify": true},
+    "sqty": {"carry": true, "verify": true}
+   }
   },
   "joborder": {
    "firebird_table": "PD_JO",
@@ -379,7 +422,11 @@
     "table": "purchasecancellednote",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true}
+   }
   },
   "purchasedebitnote": {
    "firebird_table": "PH_SD",
@@ -398,7 +445,12 @@
     "column": "dockey"
    },
    "marker": null,
-   "verify": true
+   "verify": true,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true}
+   }
   },
   "purchaseinvoice": {
    "firebird_table": "PH_PI",
@@ -415,7 +467,12 @@
     "table": "purchaseinvoice",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true}
+   }
   },
   "purchaseorder": {
    "firebird_table": "PH_PO",
@@ -432,7 +489,11 @@
     "table": "purchaseorder",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true}
+   }
   },
   "purchaserequest": {
    "firebird_table": "PH_PQ",
@@ -451,7 +512,11 @@
     "column": "dockey"
    },
    "marker": null,
-   "verify": true
+   "verify": true,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true}
+   }
   },
   "purchasereturned": {
    "firebird_table": "PH_SC",
@@ -468,7 +533,12 @@
     "table": "purchasereturned",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true}
+   }
   },
   "salescancellednote": {
    "firebird_table": "SL_CC",
@@ -485,7 +555,11 @@
     "table": "salescancellednote",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true}
+   }
   },
   "salescreditnote": {
    "firebird_table": "SL_CN",
@@ -502,7 +576,12 @@
     "table": "salescreditnote",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true}
+   }
   },
   "salesdebitnote": {
    "firebird_table": "SL_DN",
@@ -519,7 +598,12 @@
     "table": "salesdebitnote",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true}
+   }
   },
   "salesinvoice": {
    "firebird_table": "SL_IV",
@@ -536,7 +620,12 @@
     "table": "salesinvoice",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true}
+   }
   },
   "salesorder": {
    "firebird_table": "SL_SO",
@@ -561,7 +650,7 @@
    "marker": null,
    "resolve": {
     "changed": {"drop": true},
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
   },
@@ -582,7 +671,11 @@
     "column": "dockey"
    },
    "marker": null,
-   "verify": true
+   "verify": true,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true}
+   }
   },
   "shipper": {
    "firebird_table": "SHIPPER",
@@ -634,7 +727,11 @@
     "table": "stockissue",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "sdsserialnumber": {"carry": true, "verify": true},
+    "unitcost": {"carry": true, "verify": true}
+   }
   },
   "supplier": {
    "firebird_table": "AP_SUPPLIER",
@@ -652,7 +749,11 @@
     "column": "code"
    },
    "marker": null,
-   "verify": true
+   "verify": true,
+   "resolve": {
+    "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}, "verify": true}
+   },
+   "drop": ["GEOLAT", "GEOLONG"]
   },
   "supplier_sdscreditcontrol": {
    "firebird_table": "AP_SUPPLIERCRCTRL",
@@ -674,7 +775,8 @@
     "column": "code"
    },
    "marker": null,
-   "verify": true
+   "verify": true,
+   "drop": ["ROWVER"]
   },
   "supplier_sdstariff": {
    "firebird_table": "AP_SUPPLIERTARIFF",
