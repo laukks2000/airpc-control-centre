@@ -30,3 +30,9 @@ airpc-build.*/
 
 # Firebird developer kit (private IP and database path; never commit)
 /Ninamaju-Firebird-to-Azure-Developer-Kit/
+
+# firebird-sync: this computer's settings and the reports made from the real database (names of its tables and columns)
+/firebird-sync/site.json
+/firebird-sync/map-report.csv
+/firebird-sync/api-fields.csv
+/firebird-sync/resolve.suggested.json

@@ -12,10 +12,24 @@
   "storageCertificatePath": "",
   "erpRawPath": "erp_raw",
   "mapPath": "firebird_map.json",
-  "marker_epoch_tz": {"epoch": "FILL IN: UTC time of LASTMODIFIED = 0", "unit": "s", "utcOffsetHours": 8},
+  "marker_epoch_tz": {
+    "epoch": "FILL IN: UTC time of LASTMODIFIED = 0",
+    "unit": "s",
+    "utcOffsetHours": 8
+  },
   "timestampUtcOffsetHours": 0,
   "overlapSeconds": 600,
   "pageSize": 5000,
   "recheckDays": 1,
-  "deleteGuardPct": 90
+  "deleteGuardPct": 90,
+  "changeRetentionDays": 7,
+  "slowRunSeconds": 240,
+  "apiTopUp": false,
+  "apiMaxCallsPerRun": 30,
+  "apiMaxCallsPerDay": 1500,
+  "pauseSeconds": 2,
+  "erpKeychainService": "",
+  "erpApiHost": "",
+  "erpApiRegion": "",
+  "erpApiService": ""
 }

@@ -16,7 +16,7 @@ import warnings
 from contextlib import contextmanager
 from pathlib import Path
 
-from fb_map import erp_column, fb_column
+from fb_map import IDENT, erp_column, fb_column, forbidden
 
 CHECK = """SELECT CURRENT_USER, CURRENT_ROLE,
     RDB$GET_CONTEXT('SYSTEM','READ_ONLY'),
@@ -130,7 +130,7 @@ class Session:
     def _rows(self, entry, sql, params=()):
         self.cur.execute(sql, list(params))
         names = [erp_column(entry, d[0].strip().upper()) for d in self.cur.description]
-        gone = {erp_column(entry, c) for c in entry["drop"]}
+        gone = {erp_column(entry, c) for c in entry["drop"]} | entry["unwritten"]
         # a large text BLOB may arrive as a stream: read it now, while the transaction is open
         return [{n: (v.read() if hasattr(v, "read") else v) for n, v in zip(names, row, strict=True) if n not in gone}
                 for row in self.cur.fetchall()]
@@ -179,3 +179,27 @@ class Session:
             out += self._rows(entry, f"SELECT * FROM {entry['firebird_table']} WHERE {pc} IN ({','.join('?' * len(part))}) ORDER BY {order}", part)
         return out
 
+
+    def lookup(self, rule, wanted):
+        """{match values tuple: [value, ...]} from a resolve.lookup table, in this same snapshot, for the `wanted` tuples.
+
+        The table and columns come from the validated map (never a user, password or registration table); the query
+        is an IN list on the first match column, the other match columns are compared here.
+        """
+        t, cols, value = rule["firebird_table"], list(rule["match"]), rule["value"]
+        require(all(IDENT.fullmatch(x) for x in [t, value, *cols]) and not forbidden(t), f"lookup {t}: not allowed")
+        first, out = sorted({w[0] for w in wanted}, key=str), {}
+        for i in range(0, len(first), IN_LIST):
+            part = first[i : i + IN_LIST]
+            self.cur.execute(f"SELECT {', '.join(cols)}, {value} FROM {t} WHERE {cols[0]} IN ({','.join('?' * len(part))})", part)
+            for row in self.cur.fetchall():
+                row = [v.read() if hasattr(v, "read") else v for v in row]
+                out.setdefault(tuple(norm_match(v) for v in row[:-1]), []).append(row[-1])
+        return out
+
+
+def norm_match(v):
+    """A value as it is compared in a lookup: text without CHAR padding, bytes decoded."""
+    if isinstance(v, bytes):
+        v = v.decode("utf-8", "replace")
+    return v.rstrip() if isinstance(v, str) else v

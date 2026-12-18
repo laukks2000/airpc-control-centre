@@ -543,7 +543,12 @@
    "key": "dockey",
    "kind": "header",
    "marker": "LASTMODIFIED",
-   "date_column": "docdate"
+   "date_column": "docdate",
+   "resolve": {
+    "changed": {"drop": true},
+    "docnosetkey": {"carry": true, "verify": true},
+    "im_scan_autokey": {"carry": true, "verify": true}
+   }
   },
   "salesorder_sdsdocdetail": {
    "firebird_table": "SL_SODTL",
@@ -553,7 +558,12 @@
     "table": "salesorder",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "changed": {"drop": true},
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"]}},
+    "companyitemcode": {"carry": true, "verify": true}
+   }
   },
   "salesquotation": {
    "firebird_table": "SL_QT",
