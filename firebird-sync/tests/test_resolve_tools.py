@@ -776,9 +776,10 @@ def check_trim_trailing_spaces():
     assert fs.row_hash({"docno": "X"}, {}) != fs.row_hash({"docno": "X "}, {})
 
     # only account and batch carry the option
-    assert sorted(n for n, e in MAP.items() if "trim_trailing_spaces" in json.load(open(MAP_PATH))["tables"][n]) == ["account", "batch"]
-    assert {n for n, e in MAP.items() if e["trim_trailing_spaces"] is False} == {"account", "batch"}
-    assert all(e["trim_trailing_spaces"] is True for n, e in MAP.items() if n not in ("account", "batch"))
+    four = {"account", "batch", "customer", "customer_sdsbranch"}
+    assert sorted(n for n in MAP if "trim_trailing_spaces" in json.load(open(MAP_PATH))["tables"][n]) == sorted(four)
+    assert {n for n, e in MAP.items() if e["trim_trailing_spaces"] is False} == four
+    assert all(e["trim_trailing_spaces"] is True for n, e in MAP.items() if n not in four)
 
     # a non-boolean is refused, by load_map and by `--check-map`
     for bad_value in ("false", 0, None):
@@ -803,7 +804,7 @@ def check_trim_trailing_spaces():
         assert "trim_trailing_spaces must be true or false" in str(ex), ex
     else:
         raise AssertionError("--check-map accepted \"false\" as a string")
-    print("trim OK: default trims spaces only; false keeps 'X ' and two spaces on that table (a line table has its own); only account and batch; a non-boolean is refused by --check-map")
+    print("trim OK: default trims spaces only; false keeps 'X ' and two spaces on that table (a line table has its own); only account, batch, customer and customer_sdsbranch; a non-boolean is refused by --check-map")
 
 
 # ---------------------------------------------------------------- 12. full --skip-lines
@@ -888,6 +889,81 @@ def check_skip_lines():
     print("skip-lines OK: header + line load while a verify line is skipped (untouched file, not read, not hashed); unskipped verify line blocks; bad names refused")
 
 
+# ---------------------------------------------------------------- 13. customer: exact strings, marker-blind `outstanding`, evidence for --api-null-ok columns
+def check_customer_and_null_evidence():
+    four = {n for n, e in MAP.items() if e["trim_trailing_spaces"] is False}
+    assert {"customer", "customer_sdsbranch"} <= four and MAP["customer_sdscreditcontrol"]["trim_trailing_spaces"] is True
+    assert MAP["customer"]["marker_blind_columns"] == ["outstanding"]
+    assert sorted(n for n, e in MAP.items() if e.get("marker_blind_columns")) == ["customer", "customerinvoice", "salescreditnote"]
+
+    # strings of customer and its branch lines are exact; the credit-control lines (their own setting) are trimmed and still meet their customer
+    t = fs.Table("customer", CAT, MAP, fs.DEFAULTS)
+    rows = [{"code": "C1  ", "companyname": "One  "}]
+    lines = {"sdsbranch": [{"dtlkey": 1, "code": "C1  ", "branchname": "HQ  ", "geolat": None, "geolong": None}],
+             "sdscreditcontrol": [{"dtlkey": 2, "code": "C1  ", "doctype": "SO  "}]}
+    _, heads, _, detail = fs.build(t, rows, lines, {}, {})
+    (key,) = heads
+    assert key == "C1  " and heads[key]["companyname"] == "One  "
+    assert detail[key]["sdsbranch"][0]["branchname"] == "HQ  " and detail[key]["sdsbranch"][0]["code"] == "C1  "
+    assert [r["doctype"] for r in detail[key]["sdscreditcontrol"]] == ["SO"], "the line of the padded customer was kept (it meets its header without the padding)"
+
+    # `outstanding` moves no marker: marker-blind for customer, which has lastmodified but no updatecount
+    cust = MAP["customer"]
+
+    def master(lm, outstanding, name):
+        return pa.table({"code": pa.array(["A", "B", "C"]), "companyname": pa.array(name), "outstanding": pa.array(outstanding, pa.int64()),
+                         "lastmodified": pa.array(lm, pa.int64())})
+
+    def run(api, trial):
+        said = []
+        why = compare_full.compare("t", cust, api, trial, said.append)[1]
+        return why, said
+
+    api = master([1, 1, 1], [10, 20, 30], ["a", "b", "c"])
+    why, said = run(api, master([1, 1, 1], [11, 20, 30], ["a", "b", "c"]))
+    assert why == [] and any("marker-blind change 1 (outstanding 1)" in s for s in said), (why, said)
+    why, said = run(api, master([1, 1, 1], [10, 20, 30], ["a", "B", "c"]))
+    assert why == ["companyname: 1 rows differ, UNEXPLAINED"], "another column with the same lastmodified stays UNEXPLAINED"
+    why, said = run(api, master([1, 2, 1], [10, 21, 30], ["a", "b", "c"]))
+    assert why == [] and any("edited 1 |" in s and "marker-blind change 0" in s for s in said), "a moved lastmodified: an ordinary edit"
+    try:
+        T.custom_map(lambda m: m["customer_sdsbranch"].update(marker_blind_columns=["code"]))
+    except fb_map.MapError as ex:
+        assert "header or master" in str(ex)
+    else:
+        raise AssertionError("a line table cannot have marker_blind_columns")
+
+    # --api-null-ok evidence: counts, _synced_at of the API-NULL rows, samples (differing first), cut at 80; the verdict is the same
+    t1, t2 = dt.datetime(2026, 1, 1), dt.datetime(2026, 2, 1)
+    so = MAP["salesorder"]
+
+    def header(docno, synced):
+        n = len(docno)
+        return pa.table({"dockey": pa.array(range(1, n + 1), pa.int64()), "docno": pa.array(docno), "updatecount": pa.array([1] * n, pa.int64()),
+                         "_synced_at": pa.array(synced, pa.timestamp("us"))})
+
+    long = "z" * 100
+    api = header([None, None, "x", "y", long], [t1, t2, t1, t1, t1])
+    trial = header(["a", None, "x", "Y", long + "!"], [t1] * 5)
+
+    def go(null_ok):
+        said = []
+        why = compare_full.compare("t", so, api, trial, said.append, null_ok=null_ok)[1]
+        return why, said
+
+    why, said = go({"docno"})
+    assert why == ["docno: 2 rows differ, UNEXPLAINED"], why  # y/Y and the long value; the API NULLs are not compared, as before
+    ev = next(i for i, s in enumerate(said) if "evidence: --api-null-ok" in s)
+    assert said[ev].endswith("API NULL and trial not NULL: 1; both non-NULL: 3, equal 1, differ 2"), said[ev]
+    assert f"top 3: {t1} x1; {t2} x1" in said[ev + 1] or f"top 3: {t2} x1; {t1} x1" in said[ev + 1], said[ev + 1]
+    smp = said[ev + 2]
+    assert smp.index("dockey=4 API 'y' trial 'Y'") < smp.index("dockey=5") < smp.index("dockey=3 API 'x' trial 'x'"), smp
+    assert ("'" + "z" * 80 + "'...") in smp and "z" * 81 not in smp
+    assert not any("evidence: --api-null-ok" in s for s in go(set())[1]), "only for the columns named in --api-null-ok"
+    assert go(set())[0] != why, "(without it the API NULLs are differences, as before)"
+    print("customer OK: exact strings kept, lines meet a padded customer, outstanding marker-blind, --api-null-ok evidence printed, verdict unchanged")
+
+
 if __name__ == "__main__":
     check_drop_and_concat()
     check_gate()
@@ -904,4 +980,5 @@ if __name__ == "__main__":
     check_lastmodified_proof()
     check_trim_trailing_spaces()
     check_skip_lines()
+    check_customer_and_null_evidence()
     print("\nresolve tools tests OK")

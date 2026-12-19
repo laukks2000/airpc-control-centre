@@ -249,6 +249,7 @@ def build(t, rows, lines, lk, bad):
     """(keys, headers, fresh hashes, detail) from raw rows: typed, rules applied, grouped by parent, hashed."""
     hcols = visible(t.head, ec.columns_for(rows, t.head_cols, []))
     kids = {}
+    link = lambda v: t.norm(v).rstrip(" ") if t.norm is str else t.norm(v)  # a document and its lines meet on the key without CHAR padding, whatever each table keeps
     for cn, cs in t.spec["children"].items():
         ccols = visible(t.lines[cn], ec.columns_for(lines.get(cn, []), t.line_cols[cn], []))
         pcol = t.lines[cn]["parent"]["column"]
@@ -256,7 +257,7 @@ def build(t, rows, lines, lk, bad):
             row = typed_row(r, ccols, t.off, bad, t.lines[cn]["trim_trailing_spaces"])
             resolve_row(t, cs["table"], t.lines[cn], row, r, lk, bad)
             if row.get(pcol) is not None:
-                kids.setdefault((t.norm(row[pcol]), cn), []).append(row)
+                kids.setdefault((link(row[pcol]), cn), []).append(row)
     headers, fresh, detail = {}, {}, {}
     for r in rows:
         h = typed_row(r, hcols, t.off, bad, t.head["trim_trailing_spaces"])
@@ -266,7 +267,7 @@ def build(t, rows, lines, lk, bad):
             continue
         k = t.norm(h[t.key])
         headers[k] = h
-        detail[k] = {cn: kids.get((k, cn), []) for cn in t.spec["children"]}
+        detail[k] = {cn: kids.get((link(k), cn), []) for cn in t.spec["children"]}
         fresh[k] = row_hash(h, {cn: detail[k][cn] for cn in detail[k]})
     return list(headers), headers, fresh, detail
 

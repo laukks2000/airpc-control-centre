@@ -149,6 +149,10 @@ def cut(v, n=80):
     return repr(v) if len(str(v)) <= n else repr(str(v)[:n]) + "..."
 
 
+def top3(col):
+    return "; ".join(f"{v} x{k:,}" for v, k in top_values(col, 3) or []) or "none"
+
+
 def is_text(t):
     return pa.types.is_string(t) or pa.types.is_large_string(t)
 
@@ -167,9 +171,8 @@ def trailing_space_evidence(api, key, c, joined, say):
     say(f"   {c}: evidence: trailing-space class: {n:,} rows where the API value without trailing spaces equals the trial value")
     if "_synced_at" in api.column_names:
         sync = api["_synced_at"]
-        top = lambda col: "; ".join(f"{v} x{k:,}" for v, k in top_values(col, 3) or []) or "none"
-        say(f"      API _synced_at among these rows, top 3: {top(api.filter(member(api[key], rows[key]))['_synced_at'])}")
-        say(f"      API _synced_at over the whole API file, top 3: {top(sync)}")
+        say(f"      API _synced_at among these rows, top 3: {top3(api.filter(member(api[key], rows[key]))['_synced_at'])}")
+        say(f"      API _synced_at over the whole API file, top 3: {top3(sync)}")
         ints = sync.cast(pa.int64())  # pc.mode has no timestamp kernel
         mode = pc.mode(ints)
         if len(mode):
@@ -182,6 +185,24 @@ def trailing_space_evidence(api, key, c, joined, say):
         say("      no _synced_at in the API file")
     say("      samples (key, last 5 characters of the API value, trial value): " + "; ".join(
         f"{key}={r[key]} {r[c][-5:]!r} {cut(r[f't__{c}'])}" for r in rows.slice(0, 3).select([key, c, f"t__{c}"]).to_pylist()))
+
+
+def api_null_evidence(api, key, c, joined, say):
+    """Evidence only (changes no verdict) for a column covered by --api-null-ok."""
+    x, y = joined[c], joined[f"t__{c}"]
+    a_null, t_null = pc.is_null(x), pc.is_null(y)
+    both = pc.and_(pc.invert(a_null), pc.invert(t_null))
+    diff = pc.and_(both, differing(x, y))
+    n_both, n_diff = count(both), count(diff)
+    say(f"   {c}: evidence: --api-null-ok: API NULL and trial not NULL: {count(pc.and_(a_null, pc.invert(t_null))):,}; both non-NULL: {n_both:,}, "
+        f"equal {n_both - n_diff:,}, differ {n_diff:,}")
+    if "_synced_at" in api.column_names:
+        say(f"      API _synced_at among the API-NULL rows, top 3: {top3(api.filter(member(api[key], joined.filter(a_null)[key]))['_synced_at'])}")
+    first = joined.filter(diff).slice(0, SAMPLES)
+    rest = joined.filter(pc.and_(both, pc.invert(diff))).slice(0, SAMPLES - first.num_rows)
+    if first.num_rows + rest.num_rows:
+        say("      samples (differing first): " + "; ".join(f"{key}={r[key]} API {cut(r[c])} trial {cut(r[f't__{c}'])}" for r in (
+            *first.select([key, c, f"t__{c}"]).to_pylist(), *rest.select([key, c, f"t__{c}"]).to_pylist())))
 
 
 def compare(name, entry, api, trial, say, null_ok=(), parent=None, no_marker=None):
@@ -268,8 +289,9 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None, no_marker=Non
     edited = member(joined[ref], g["edited"]) if ref in joined.column_names else member(joined[key], None)
     blind_cols = entry.get("marker_blind_columns") or []
     still = None  # rows whose two markers did not move; None = a marker is missing, so nothing is marker-blind
-    if blind_cols and all(m in cols for m in ("updatecount", "lastmodified")):
-        still = pc.invert(pc.or_(differing(joined["updatecount"], joined["t__updatecount"]), differing(joined["lastmodified"], joined["t__lastmodified"])))
+    marks = [m for m in ("updatecount", "lastmodified") if m in cols]  # a LASTMODIFIED table without updatecount has the one marker
+    if blind_cols and (len(marks) == 2 or marks == ["lastmodified"]):
+        still = pc.invert(pc.or_(*[differing(joined[m], joined[f"t__{m}"]) for m in marks]) if len(marks) == 2 else differing(joined[marks[0]], joined[f"t__{marks[0]}"]))
     blind_n, unv_n, any_unv = {}, {}, member(joined[key], None)
     any_edit = any_print = any_dec = any_un = any_blind = pa.array([False] * joined.num_rows, pa.bool_())  # immutable: or_ makes new arrays
     for c in cols:
@@ -315,6 +337,11 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None, no_marker=Non
             say(f"   {c}: {n_ed + n_un + n_bl + n_pr + n_uv:,} differ: {', '.join(parts)}" + "".join(
                 f"; {key}={r[key]} API {cut(r[c])} trial {cut(r[f't__{c}'])}" for r in ex))
         trailing_space_evidence(api, key, c, joined, say)
+        if c in null_ok:
+            try:
+                api_null_evidence(api, key, c, joined, say)
+            except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
+                pass  # types that cannot be compared are reported by the loop above
         if n_un:
             why.append(f"{c}: {n_un:,} rows differ, UNEXPLAINED")
     for c in sorted(set(null_ok) & set(cols)):

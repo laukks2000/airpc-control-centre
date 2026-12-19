@@ -141,7 +141,9 @@
    "firebird_table": "AR_CUSTOMER",
    "key": "code",
    "kind": "master",
-   "marker": "LASTMODIFIED"
+   "marker": "LASTMODIFIED",
+   "trim_trailing_spaces": false,
+   "marker_blind_columns": ["outstanding"]
   },
   "customer_sdsbranch": {
    "firebird_table": "AR_CUSTOMERBRANCH",
@@ -155,7 +157,8 @@
    "resolve": {
     "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}}
    },
-   "drop": ["GEOLAT", "GEOLONG", "ROWVER"]
+   "drop": ["GEOLAT", "GEOLONG", "ROWVER"],
+   "trim_trailing_spaces": false
   },
   "customer_sdscreditcontrol": {
    "firebird_table": "AR_CUSTOMERCRCTRL",
