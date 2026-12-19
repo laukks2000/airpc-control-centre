@@ -95,14 +95,14 @@ def check_gate():
     e = MAP[t]
     cols = [c["name"].upper() for c in CAT["customer"]["children"]["sdsbranch"]["columns"] if c["name"] != "geocoordinate"] + ["GEOLAT", "GEOLONG"]
     rep = fb_map.report_one(e, cols)
-    assert rep["missing"] == [] and rep["extra"] == [] and rep["resolved"] == {"geocoordinate": "derive"} and rep["verify"] == ["geocoordinate"]
+    assert rep["missing"] == [] and rep["extra"] == [] and rep["resolved"] == {"geocoordinate": "derive"} and rep["verify"] == []
     assert not fb_map.gate(MAP, {t: rep}, [t], set()), "a column with a rule must pass"
     bare = fb_map.report_one({**e, "resolve": {}, "unwritten": frozenset()}, cols)
     assert bare["missing"] == ["geocoordinate"]
     assert fb_map.gate(MAP, {t: bare}, [t], set()), "a column with no rule must block the full load"
     assert not fb_map.gate(MAP, {t: bare}, [t], {t}), "--accept-missing stays an override"
     pend = {(c, tuple(tabs)) for c, _, _, tabs in fb_map.pending_rules(MAP)}
-    assert ("geocoordinate", ("customer_sdsbranch", "supplier_sdsbranch")) in pend
+    assert ("geocoordinate", ("supplier_sdsbranch",)) in pend, "customer's rule is verified; supplier's is still to verify"
     todo = {n for n, x in MAP.items() if x["resolve"].get("amountwithtax", {}).get("verify")}  # still verify; the rule text differs per null_if_zero
     assert {n for c, tabs in pend if c == "amountwithtax" for n in tabs} == todo
     assert ("amountwithtax", ("deliveryorder_sdsdocdetail", "goodsreceived_sdsdocdetail")) in pend, "null_if_zero false is its own group"
@@ -542,6 +542,9 @@ def check_geocoordinate():
     e = MAP["customer_sdsbranch"]
     assert e["resolve"]["geocoordinate"]["derive"] == {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}
     assert e["drop"] == ["GEOLAT", "GEOLONG", "ROWVER"] and e["hidden"] == {"geolat", "geolong"}, "read for the rule, never written"
+    sup = MAP["supplier_sdsbranch"]
+    assert sup["drop"] == ["GEOLAT", "GEOLONG", "ROWVER"] and sup["resolve"]["geocoordinate"]["derive"] == e["resolve"]["geocoordinate"]["derive"]
+    assert e["resolve"]["geocoordinate"]["verify"] is False and sup["resolve"]["geocoordinate"]["verify"] is True and sup["verify"] is True, "only customer's flag is gone"
     cols = [c["name"].upper() for c in CAT["customer"]["children"]["sdsbranch"]["columns"] if c["name"] != "geocoordinate"] + ["GEOLAT", "GEOLONG", "ROWVER"]
     rep = fb_map.report_one(e, cols)
     assert rep["missing"] == [] and rep["extra"] == [], "ROWVER is dropped: not an extra column that would be added to the output"
@@ -643,6 +646,104 @@ def check_no_marker():
     print("no-marker OK: new/deleted by key, differing columns are unverifiable edits with count, percent and 5 samples; SYSTEMATIC over 5%; PASS under 1%, else REVIEW (exit 2)")
 
 
+# ---------------------------------------------------------------- 9. evidence: trailing-space class (printed only, no verdict changes)
+def check_trailing_space_evidence():
+    t1, t2 = dt.datetime(2026, 1, 1), dt.datetime(2026, 2, 1)
+    head = MAP["salesorder"]
+
+    def header(docno, synced):
+        n = len(docno)
+        return pa.table({"dockey": pa.array(range(1, n + 1), pa.int64()), "docno": pa.array(docno), "updatecount": pa.array([1] * n, pa.int64()),
+                         "_synced_at": pa.array(synced, pa.timestamp("us"))})
+
+    # rows 1, 2 and 5 are the class (API ends with spaces, trial is the same text without them); 4 differs for real;
+    # 6 ends with a TAB, which is not a space, so it is not in the class; 3 is equal
+    api = header(["a ", "b  ", "c", "d", "e ", "f\t"], [t1, t1, t1, t1, t2, t2])
+    trial = header(["a", "b", "c", "DIFF", "e", "f"], [t2] * 6)
+    said = []
+    why = compare_full.compare("t", head, api, trial, said.append)[1]
+    assert why == ["docno: 5 rows differ, UNEXPLAINED"], why  # the classification is what it was without the evidence
+    ev = [s for s in said if "evidence" in s or s.startswith("      ")]
+    assert ev[0] == "   docno: evidence: trailing-space class: 3 rows where the API value without trailing spaces equals the trial value", ev
+    assert f"top 3: {t1} x2; {t2} x1" in ev[1] and f"top 3: {t1} x4; {t2} x2" in ev[2], ev
+    assert f"({t1}) and a docno ending with a space: 1" in ev[3], ev  # row 5 only: its _synced_at is not the most common, and it ends with a space
+    assert ev[4].endswith("dockey=1 'a ' 'a'; dockey=2 'b  ' 'b'; dockey=5 'e ' 'e'"), ev[4]
+    assert said.index(ev[0]) == next(i for i, s in enumerate(said) if s.startswith("   docno: 5 differ")) + 1, "right after the column's line"
+    # no such rows (a tab, a real difference): nothing printed, same verdict
+    said = []
+    assert compare_full.compare("t", head, header(["f\t", "d"], [t1, t1]), header(["f", "DIFF"], [t1, t1]), said.append)[1] == ["docno: 2 rows differ, UNEXPLAINED"]
+    assert not any("evidence" in s for s in said), said
+    # a value that is long is cut at 80 characters; a file without _synced_at says so
+    said = []
+    plain = pa.table({"dockey": pa.array([1], pa.int64()), "docno": pa.array(["x" * 100 + " "]), "updatecount": pa.array([1], pa.int64())})
+    compare_full.compare("t", head, plain, plain.set_column(1, "docno", pa.array(["x" * 100])), said.append)
+    assert any("no _synced_at in the API file" in s for s in said) and any("'" + "x" * 80 + "'..." in s for s in said), said
+    print("evidence OK: trailing-space class counted with _synced_at tops, rows ending with a space off the common _synced_at, 3 samples; verdict unchanged")
+
+
+# ---------------------------------------------------------------- 10. lastmodified as the edit proof where there is no updatecount
+def check_lastmodified_proof():
+    cust, line = MAP["customer"], MAP["customer_sdscreditcontrol"]
+    assert cust["marker"] == "LASTMODIFIED" and "updatecount" not in cust["erp_columns"]
+
+    def master(lm, name=None, key="code"):
+        n = len(lm)
+        return pa.table({"code": pa.array([f"C{k}" for k in range(n)]), "companyname": pa.array(name or [f"n{k}" for k in range(n)]),
+                         "lastmodified": pa.array(lm, pa.int64())})
+
+    def run(api, trial, entry=cust, **kw):
+        said = []
+        rows, why = compare_full.compare("t", entry, api, trial, said.append, **kw)
+        return rows, why, said
+
+    api = master([100, 100, 100, 100])
+    # lastmodified moved: edited, so the other columns of that row are explained
+    rows, why, said = run(api, master([100, 101, 100, 100], name=["n0", "changed", "n2", "n3"]))
+    assert why == [], (why, said)
+    assert any("edited 1 |" in s and "UNEXPLAINED 0" in s for s in said), said
+    # a different column with the same lastmodified stays UNEXPLAINED
+    rows, why, said = run(api, master([100, 100, 100, 100], name=["n0", "changed", "n2", "n3"]))
+    assert why == ["companyname: 1 rows differ, UNEXPLAINED"] and any("C1 API 'n1' trial 'changed'" in s or "code=C1 API 'n1' trial 'changed'" in s for s in said), (why, said)
+    # lastmodified as a string (tax): compared as stored
+    tx = MAP["tax"]
+    assert tx["marker"] == "LASTMODIFIED"
+    t_api = pa.table({"autokey": pa.array([1, 2], pa.int64()), "description": pa.array(["a", "b"]), "lastmodified": pa.array(["2026-01-01T00:00:00.000Z"] * 2)})
+    t_trial = pa.table({"autokey": pa.array([1, 2], pa.int64()), "description": pa.array(["a", "B"]), "lastmodified": pa.array(["2026-01-01T00:00:00.000Z", "2026-02-01T00:00:00.000Z"])})
+    assert run(t_api, t_trial, tx)[1] == []
+    assert run(t_api, t_trial.set_column(2, "lastmodified", t_api["lastmodified"]), tx)[1] == ["description: 1 rows differ, UNEXPLAINED"]
+    # a document table with updatecount does not use lastmodified: the same lastmodified change is UNEXPLAINED there
+    so = MAP["salesorder"]
+    d = lambda lm: pa.table({"dockey": pa.array([1, 2], pa.int64()), "updatecount": pa.array([1, 1], pa.int64()), "lastmodified": pa.array(lm, pa.int64())})
+    assert run(d([5, 5]), d([5, 6]), so)[1] == ["lastmodified: 1 rows differ, UNEXPLAINED"]
+
+    # lines follow the header: a line of an edited customer (changed, replaced, added) is explained; under an unedited one it is not
+    heads = compare_full.classify(cust, api, master([100, 101, 100, 100]))  # C1 edited
+    lines = lambda rows_: pa.table({"dtlkey": pa.array([r[0] for r in rows_], pa.int64()), "code": pa.array([r[1] for r in rows_]),
+                                    "doctype": pa.array([r[2] for r in rows_])})
+    l_api = lines([(1, "C1", "x"), (2, "C2", "x")])
+    rows, why, said = run(l_api, lines([(1, "C1", "y"), (2, "C2", "x"), (3, "C1", "x")]), line, parent=heads, no_marker=False)
+    assert why == [], (why, said)
+    rows, why, said = run(l_api, lines([(1, "C1", "x"), (2, "C2", "y")]), line, parent=heads, no_marker=False)
+    assert why == ["doctype: 1 rows differ, UNEXPLAINED"], why
+    # the whole command reads the header files for the lines (customer has a marker, so run() does not use the no-marker mode for them)
+    st_dir = tempfile.mkdtemp()
+    st = ec.LocalStorage(st_dir)
+    ec.write_parquet(st, "erp_raw/customer.parquet", api)
+    ec.write_parquet(st, "erp_raw/customer_sdscreditcontrol.parquet", l_api)
+    ec.write_parquet(st, "erp_raw_trial/customer.parquet", master([100, 101, 100, 100]))
+    ec.write_parquet(st, "erp_raw_trial/customer_sdscreditcontrol.parquet", lines([(1, "C1", "y"), (2, "C2", "x")]))
+    argv = ["--local", st_dir, "--map", MAP_PATH, "--trial", "erp_raw_trial", "--tables", "customer,customer_sdscreditcontrol"]
+    here = os.getcwd()
+    os.chdir(tempfile.mkdtemp())
+    try:
+        assert compare_full.main(argv) == 0
+        ec.write_parquet(st, "erp_raw_trial/customer_sdscreditcontrol.parquet", lines([(1, "C1", "x"), (2, "C2", "y")]))
+        assert compare_full.main(argv) == 1
+    finally:
+        os.chdir(here)
+    print("lastmodified OK: the edit proof of a marker table without updatecount (also as a string); same lastmodified stays UNEXPLAINED; lines follow the customer")
+
+
 if __name__ == "__main__":
     check_drop_and_concat()
     check_gate()
@@ -655,4 +756,6 @@ if __name__ == "__main__":
     check_const_rule()
     check_geocoordinate()
     check_no_marker()
+    check_trailing_space_evidence()
+    check_lastmodified_proof()
     print("\nresolve tools tests OK")

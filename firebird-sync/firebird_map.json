@@ -151,7 +151,7 @@
    },
    "marker": null,
    "resolve": {
-    "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}, "verify": true}
+    "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}}
    },
    "drop": ["GEOLAT", "GEOLONG", "ROWVER"]
   },
@@ -777,7 +777,7 @@
    "resolve": {
     "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}, "verify": true}
    },
-   "drop": ["GEOLAT", "GEOLONG"]
+   "drop": ["GEOLAT", "GEOLONG", "ROWVER"]
   },
   "supplier_sdscreditcontrol": {
    "firebird_table": "AP_SUPPLIERCRCTRL",

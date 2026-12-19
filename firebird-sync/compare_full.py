@@ -3,7 +3,9 @@
 Compares erp_raw/<table>.parquet (written by the API sync) with the same file in a trial folder (written by
 `full --tables salesorder` with erpRawPath = erp_raw_trial). Joined on the table key (dockey, dtlkey). Per table: row counts,
 columns on one side only, column order, types, and every difference, which is sorted into one of:
-  edited                     the header's updatecount differs (lines: their header's does): changed in the ERP since the API pull
+  edited                     the header's updatecount differs (lines: their header's does): changed in the ERP since the API pull.
+                             A table with marker LASTMODIFIED and no updatecount column (customer, pricetag, stockgroup, tax) uses
+                             lastmodified instead, compared as stored (the sync has already put it in UTC / the API's form)
   new                        only in the trial (lines: their header is only in the trial)
   deleted in source          only in the API file (lines: their header is only in the API file)
   printed since the API pull printcount is higher in the trial
@@ -64,15 +66,22 @@ def member(x, keys):
     return pa.array([False] * len(x), pa.bool_()) if keys is None else pc.is_in(x, value_set=keys.cast(x.type))
 
 
+def edit_column(entry, a_cols, t_cols):
+    """The column that proves an edit: updatecount, else lastmodified for a LASTMODIFIED-marker table without updatecount, else None."""
+    both = lambda c: c in a_cols and c in t_cols
+    return "updatecount" if both("updatecount") else "lastmodified" if entry.get("marker") == "LASTMODIFIED" and both("lastmodified") else None
+
+
 def classify(entry, api, trial):
     """The documents of a header or master table by what happened: {edited, new, deleted} -> Arrow arrays of keys."""
     key = entry["key"]
     new = trial.filter(pc.invert(member(trial[key], api[key])))[key]
     deleted = api.filter(pc.invert(member(api[key], trial[key])))[key]
     edited = pa.array([], api.schema.field(key).type)
-    if "updatecount" in api.column_names and "updatecount" in trial.column_names:
-        j = api.select([key, "updatecount"]).join(trial.select([key, "updatecount"]).rename_columns([key, "t__uc"]), keys=key, join_type="inner")
-        edited = j.filter(differing(j["updatecount"], j["t__uc"]))[key]
+    proof = edit_column(entry, api.column_names, trial.column_names)
+    if proof:
+        j = api.select([key, proof]).join(trial.select([key, proof]).rename_columns([key, "t__uc"]), keys=key, join_type="inner")
+        edited = j.filter(differing(j[proof], j["t__uc"]))[key]
     return {"edited": edited, "new": new, "deleted": deleted}
 
 
@@ -140,6 +149,41 @@ def cut(v, n=80):
     return repr(v) if len(str(v)) <= n else repr(str(v)[:n]) + "..."
 
 
+def is_text(t):
+    return pa.types.is_string(t) or pa.types.is_large_string(t)
+
+
+def trailing_space_evidence(api, key, c, joined, say):
+    """Evidence only (changes no verdict): rows of text column c where the API value minus trailing SPACES (not tab / newline) is the trial value."""
+    x, y = joined[c], joined[f"t__{c}"]
+    if not (is_text(x.type) and is_text(y.type)):
+        return
+    y = y.cast(x.type)
+    hit = pc.and_(differing(x, y), pc.fill_null(pc.equal(pc.utf8_rtrim(x, " "), y), False))
+    n = count(hit)
+    if not n:
+        return
+    rows = joined.filter(hit)
+    say(f"   {c}: evidence: trailing-space class: {n:,} rows where the API value without trailing spaces equals the trial value")
+    if "_synced_at" in api.column_names:
+        sync = api["_synced_at"]
+        top = lambda col: "; ".join(f"{v} x{k:,}" for v, k in top_values(col, 3) or []) or "none"
+        say(f"      API _synced_at among these rows, top 3: {top(api.filter(member(api[key], rows[key]))['_synced_at'])}")
+        say(f"      API _synced_at over the whole API file, top 3: {top(sync)}")
+        ints = sync.cast(pa.int64())  # pc.mode has no timestamp kernel
+        mode = pc.mode(ints)
+        if len(mode):
+            common = mode[0]["mode"]
+            other = pc.fill_null(pc.not_equal(ints, common), True)  # a NULL _synced_at is not the most common one
+            ends = pc.fill_null(pc.ends_with(api[c], " "), False)
+            say(f"      API rows with a _synced_at other than the most common ({pa.array([common.as_py()], pa.int64()).cast(sync.type)[0]}) "
+                f"and a {c} ending with a space: {count(pc.and_(other, ends)):,}")
+    else:
+        say("      no _synced_at in the API file")
+    say("      samples (key, last 5 characters of the API value, trial value): " + "; ".join(
+        f"{key}={r[key]} {r[c][-5:]!r} {cut(r[f't__{c}'])}" for r in rows.slice(0, 3).select([key, c, f"t__{c}"]).to_pylist()))
+
+
 def compare(name, entry, api, trial, say, null_ok=(), parent=None, no_marker=None):
     """Returns (csv rows, reasons it is not a PASS; a reason starting "REVIEW" is not a FAIL). `parent` = classify() of a line table's
     header (None: not known). `no_marker`: edits cannot be proven (default: the entry has marker null and is not a line; run() says it for lines)."""
@@ -184,7 +228,7 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None, no_marker=Non
     line = entry["kind"] == "line"
     ref = entry["parent"]["column"] if line else key
     groups = parent if line else classify(entry, api, trial)
-    known = groups is not None and (line or "updatecount" in common)
+    known = groups is not None and (line or edit_column(entry, a_cols, t_cols) is not None)
     if line and groups is None:
         say("   note: the header table could not be read, so no difference of the lines can be explained")
     gone = api.filter(pc.invert(member(api[key], trial[key])))
@@ -270,6 +314,7 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None, no_marker=Non
                 ex = joined.filter(unverifiable).slice(0, SAMPLES).select([key, c, f"t__{c}"]).to_pylist()
             say(f"   {c}: {n_ed + n_un + n_bl + n_pr + n_uv:,} differ: {', '.join(parts)}" + "".join(
                 f"; {key}={r[key]} API {cut(r[c])} trial {cut(r[f't__{c}'])}" for r in ex))
+        trailing_space_evidence(api, key, c, joined, say)
         if n_un:
             why.append(f"{c}: {n_un:,} rows differ, UNEXPLAINED")
     for c in sorted(set(null_ok) & set(cols)):

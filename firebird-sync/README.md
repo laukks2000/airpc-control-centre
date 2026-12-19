@@ -147,7 +147,7 @@ when UNEXPLAINED is 0, else FAIL (exit code 1):
 
 | class | meaning |
 |---|---|
-| edited | the header's `updatecount` differs (a line: its header's does): changed in the ERP since the API pull |
+| edited | the header's `updatecount` differs (a line: its header's does): changed in the ERP since the API pull. A table with the LASTMODIFIED marker and no `updatecount` (customer, pricetag, stockgroup, tax) uses `lastmodified` instead, compared as stored |
 | new | only in the trial (a line: its header is only in the trial) |
 | deleted in source | only in the API file (a line: its header is only in the API file) |
 | printed since the API pull | `printcount` is higher in the trial |
@@ -161,6 +161,10 @@ Every differing column on joined keys is an *unverifiable edit (no marker)*, nev
 percent of joined rows and up to 5 samples (key, API value, trial value, cut at 80 characters). A column over 5% of the joined rows is flagged
 **SYSTEMATIC, likely a rule defect**. The verdict is PASS only with no SYSTEMATIC column and unverifiable rows under 1% of the joined rows; otherwise
 **REVIEW** with the reason (exit code 2; 1 stays for a FAIL). `--api-null-ok` works as before. Tables with a marker behave as before.
+
+**Evidence, not a verdict:** for a differing text column whose API value without trailing *spaces* (not tab or newline) equals the trial value,
+a line "evidence: trailing-space class" follows the column's line: the row count, the top 3 API `_synced_at` among those rows and over the whole
+file, the API rows whose `_synced_at` is not the most common one and whose value ends with a space, and 3 samples. It changes no classification.
 
 It also reports columns only on one side, column order and types (these still FAIL), and the first 3 keys of each UNEXPLAINED finding (a line
 shows its header key too). Line tables are explained by their header files, which are read even if only the line table is named. Columns with
