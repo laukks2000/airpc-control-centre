@@ -104,7 +104,7 @@ def check_gate():
     assert fb_map.gate(MAP, {t: bare}, [t], set()), "a column with no rule must block the full load"
     assert not fb_map.gate(MAP, {t: bare}, [t], {t}), "--accept-missing stays an override"
     pend = {(c, tuple(tabs)) for c, _, _, tabs in fb_map.pending_rules(MAP)}
-    assert ("geocoordinate", ("supplier_sdsbranch",)) in pend, "customer's rule is verified; supplier's is still to verify"
+    assert not [c for c, _ in pend if c == "geocoordinate"], "both branch rules are verified"
     todo = {n for n, x in MAP.items() if x["resolve"].get("amountwithtax", {}).get("verify")}  # still verify; the rule text differs per null_if_zero
     assert {n for c, tabs in pend if c == "amountwithtax" for n in tabs} == todo
     assert ("amountwithtax", ("deliveryorder_sdsdocdetail", "goodsreceived_sdsdocdetail")) in pend, "null_if_zero false is its own group"
@@ -546,7 +546,7 @@ def check_geocoordinate():
     assert e["drop"] == ["GEOLAT", "GEOLONG", "ROWVER"] and e["hidden"] == {"geolat", "geolong"}, "read for the rule, never written"
     sup = MAP["supplier_sdsbranch"]
     assert sup["drop"] == ["GEOLAT", "GEOLONG", "ROWVER"] and sup["resolve"]["geocoordinate"]["derive"] == e["resolve"]["geocoordinate"]["derive"]
-    assert e["resolve"]["geocoordinate"]["verify"] is False and sup["resolve"]["geocoordinate"]["verify"] is True and sup["verify"] is True, "only customer's flag is gone"
+    assert e["resolve"]["geocoordinate"]["verify"] is False and sup["resolve"]["geocoordinate"]["verify"] is False and sup["verify"] is False, "both verified"
     cols = [c["name"].upper() for c in CAT["customer"]["children"]["sdsbranch"]["columns"] if c["name"] != "geocoordinate"] + ["GEOLAT", "GEOLONG", "ROWVER"]
     rep = fb_map.report_one(e, cols)
     assert rep["missing"] == [] and rep["extra"] == [], "ROWVER is dropped: not an extra column that would be added to the output"
@@ -813,7 +813,10 @@ def check_skip_lines():
     import contextlib
     import io
 
-    def world(tmap=None):
+    # the two lines passed compare_full and are no longer flagged: flag them here, in a copy, to test the gate (never the shared MAP)
+    flagged = T.custom_map(lambda t: [t[x].update(verify=True) for x in ("customer_sdsbankacc", "customer_sdstariff")])
+
+    def world(tmap=flagged):
         w = T.World(tmap=tmap)
         w.db.executescript("""
             CREATE TABLE AR_CUSTOMER (CODE TEXT, COMPANYNAME TEXT, LASTMODIFIED INTEGER);
@@ -835,7 +838,7 @@ def check_skip_lines():
             code = T.fs.command(ns(**k), w.cfg, CAT, w.map, w.src, w.st)
         return code, out.getvalue()
 
-    assert MAP["customer_sdsbankacc"]["verify"] and MAP["customer_sdstariff"]["verify"] and not MAP["customer_sdsbranch"]["verify"]
+    assert not MAP["customer_sdsbankacc"]["verify"] and flagged["customer_sdsbankacc"]["verify"] and flagged["customer_sdstariff"]["verify"] and not flagged["customer_sdsbranch"]["verify"]
     skip = "customer_sdsbankacc,customer_sdstariff"  # the two verify lines of customer; the other two lines load
     w = world()
     code, out = command(w)
@@ -860,7 +863,7 @@ def check_skip_lines():
     w3 = world()
     w3.db.execute("INSERT INTO AR_CUSTOMERBANKACC VALUES ('C1', 'MAYBANK')")
     assert command(w3, skip=skip)[0] == 0
-    w2 = world(T.custom_map(lambda t: [t[x].update(verify=False) for x in ("customer_sdsbankacc", "customer_sdstariff")]))  # not the shared MAP
+    w2 = world(MAP)  # the real map: the two lines are not flagged
     w2.db.execute("INSERT INTO AR_CUSTOMERBANKACC VALUES ('C1', 'MAYBANK')")
     assert command(w2)[0] == 0
     h1, h2, h3 = ({r["code"]: r["_row_hash"] for r in x.table("customer")} for x in (w, w2, w3))
@@ -994,7 +997,7 @@ def check_journal_guess():
 def check_keyless_and_supplier():
     assert MAP["supplier"]["trim_trailing_spaces"] is False and MAP["supplier_sdsbranch"]["trim_trailing_spaces"] is False
     assert MAP["supplier"]["marker_blind_columns"] == ["outstanding"] and not MAP["supplier_sdsbranch"].get("marker_blind_columns")
-    assert MAP["supplier_sdscreditcontrol"]["trim_trailing_spaces"] is True and MAP["supplier"]["verify"] and MAP["supplier_sdsbranch"]["verify"], "nothing else changed"
+    assert MAP["supplier_sdscreditcontrol"]["trim_trailing_spaces"] is True and not MAP["supplier"]["verify"] and not MAP["supplier_sdsbranch"]["verify"], "verified"
 
     ent = MAP["customer_sdsbankacc"]
     assert ent["key"] is None
