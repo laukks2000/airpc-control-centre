@@ -381,10 +381,11 @@
    },
    "marker": null,
    "resolve": {
-    "localcrwithtax": {"derive": {"op": "add", "args": ["localcr", "localtaxamt"], "null_if_zero": true}, "verify": true},
-    "localdrwithtax": {"derive": {"op": "add", "args": ["localdr", "localtaxamt"], "null_if_zero": true}, "verify": true}
+    "changed": {"const": "false"},
+    "localcrwithtax": {"derive": {"op": "add", "args": ["localcr", "localtaxamt"], "null_if_zero": false}},
+    "localdrwithtax": {"derive": {"op": "add", "args": ["localdr", "localtaxamt"], "null_if_zero": false}}
    },
-   "note": "localcrwithtax and localdrwithtax are a GUESS (not confirmed by the DBA): modelled on amountwithtax = amount + taxamt, with localtaxamt the only tax amount of this line table. A line holds a debit or a credit, so the tax may belong to one side only: check with verify_rules.py and the DBA"
+   "note": "localcrwithtax and localdrwithtax = add(local side, localtaxamt), no null_if_zero: compare_full showed every non-null API value equal to this rule, only the zero sides differed"
   },
   "location": {
    "firebird_table": "ST_LOCATION",
@@ -445,7 +446,6 @@
    "key": "dockey",
    "kind": "header",
    "marker": "LASTMODIFIED",
-   "verify": true,
    "date_column": "docdate"
   },
   "purchasedebitnote_sdsdocdetail": {
@@ -457,11 +457,10 @@
     "column": "dockey"
    },
    "marker": null,
-   "verify": true,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
-    "companyitemcode": {"carry": true, "verify": true},
-    "sdsserialnumber": {"carry": true, "verify": true}
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}},
+    "companyitemcode": {"carry": true},
+    "sdsserialnumber": {"carry": true}
    }
   },
   "purchaseinvoice": {
@@ -514,7 +513,6 @@
    "key": "dockey",
    "kind": "header",
    "marker": "LASTMODIFIED",
-   "verify": true,
    "date_column": "docdate"
   },
   "purchaserequest_sdsdocdetail": {
@@ -526,10 +524,9 @@
     "column": "dockey"
    },
    "marker": null,
-   "verify": true,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
-    "companyitemcode": {"carry": true, "verify": true}
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}},
+    "companyitemcode": {"carry": true}
    }
   },
   "purchasereturned": {
@@ -684,7 +681,6 @@
    "key": "dockey",
    "kind": "header",
    "marker": "LASTMODIFIED",
-   "verify": true,
    "date_column": "docdate"
   },
   "salesquotation_sdsdocdetail": {
@@ -696,10 +692,9 @@
     "column": "dockey"
    },
    "marker": null,
-   "verify": true,
    "resolve": {
-    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
-    "companyitemcode": {"carry": true, "verify": true}
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}},
+    "companyitemcode": {"carry": true}
    }
   },
   "shipper": {

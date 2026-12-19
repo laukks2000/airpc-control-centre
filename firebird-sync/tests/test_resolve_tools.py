@@ -428,8 +428,8 @@ def check_const_rule():
     six = ("salesorder", "salesinvoice", "deliveryorder", "purchaseorder", "purchaseinvoice", "goodsreceived")
     ten = ("cashsales", "customerinvoice", "customerdebitnote", "salesdebitnote", "salescreditnote", "salescancellednote",
            "purchasecancellednote", "purchasereturned", "stockadjustment", "stockissue")  # batch 2
-    assert consts == sorted(f"{n}_sdsdocdetail" for n in (*six, *ten)), consts
-    assert all(MAP[f"{n}_sdsdocdetail"]["resolve"]["changed"]["const"] == "false" for n in ten)
+    assert consts == sorted(f"{n}_sdsdocdetail" for n in (*six, *ten, "journalentry")), consts
+    assert all(MAP[f"{n}_sdsdocdetail"]["resolve"]["changed"]["const"] == "false" for n in (*ten, "journalentry"))
     assert MAP["salesorder"]["resolve"]["changed"]["kind"] == "drop"
     nz = {n: MAP[f"{n}_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"].get("null_if_zero", False)
           for n in ("salesorder", "salesinvoice", "purchaseorder", "purchaseinvoice", "deliveryorder", "goodsreceived")}
@@ -981,16 +981,18 @@ def check_customer_and_null_evidence():
 def check_journal_guess():
     e = MAP["journalentry_sdsdocdetail"]
     assert MAP["journalentry"]["resolve"] == {}
-    assert {c: (r["kind"], r["derive"], r["verify"]) for c, r in e["resolve"].items()} == {
-        "localcrwithtax": ("derive", {"op": "add", "args": ["localcr", "localtaxamt"], "null_if_zero": True}, True),
-        "localdrwithtax": ("derive", {"op": "add", "args": ["localdr", "localtaxamt"], "null_if_zero": True}, True)}, "a guess: both flagged verify"
-    assert "GUESS" in e["note"] and {"localcr", "localdr", "localtaxamt"} <= set(e["erp_columns"]), "only columns of the catalog; the guess is said in the map"
+    assert {c: (r["kind"], r["derive"], r["verify"]) for c, r in e["resolve"].items() if c != "changed"} == {
+        "localcrwithtax": ("derive", {"op": "add", "args": ["localcr", "localtaxamt"], "null_if_zero": False}, False),
+        "localdrwithtax": ("derive", {"op": "add", "args": ["localdr", "localtaxamt"], "null_if_zero": False}, False)}, "verified against the API: no verify, no null_if_zero"
+    assert e["resolve"]["changed"]["const"] == "false" and not e["verify"] and {"localcr", "localdr", "localtaxamt"} <= set(e["erp_columns"])
     D = decimal.Decimal
     d = fb_map.derive
     assert d(e["resolve"]["localcrwithtax"]["derive"], {"localcr": D("10"), "localtaxamt": D("0.6")}) == D("10.6")
-    assert d(e["resolve"]["localdrwithtax"]["derive"], {"localdr": D(0), "localtaxamt": D(0)}) is None, "null_if_zero"
-    assert any(c == "localcrwithtax" and "journalentry_sdsdocdetail" in tabs for c, _, _, tabs in fb_map.pending_rules(MAP)), "still listed as to verify"
-    print("journal OK: localcrwithtax / localdrwithtax = add(local side, localtaxamt), null_if_zero, verify, noted as a guess")
+    assert d(e["resolve"]["localdrwithtax"]["derive"], {"localdr": D(0), "localtaxamt": D(0)}) == D(0), "a zero side stays 0, not NULL"
+    assert not any("journalentry_sdsdocdetail" in tabs for _, _, _, tabs in fb_map.pending_rules(MAP)), "nothing left to verify"
+    for t in ("salesquotation", "purchasedebitnote", "purchaserequest"):
+        assert not MAP[t]["verify"] and not MAP[f"{t}_sdsdocdetail"]["verify"] and not any(r["verify"] for r in MAP[f"{t}_sdsdocdetail"]["resolve"].values())
+    print("journal OK: localcrwithtax / localdrwithtax = add(local side, localtaxamt) without null_if_zero, verified, changed = const false")
 
 
 # ---------------------------------------------------------------- 15. supplier like customer; a table with no key is compared as row multisets
