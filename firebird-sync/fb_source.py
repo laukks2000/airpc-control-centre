@@ -175,35 +175,42 @@ class Session:
     def header_page(self, entry, after, n):
         """The next n rows by key, after `after` (None = from the start)."""
         k = fb_column(entry, entry["key"])
-        where, p = (f" WHERE {k} > ?", [after]) if after is not None else ("", [])
+        conds, p = ([f"{k} > ?"], [after]) if after is not None else ([], [])
+        fsql, fp = row_filter(entry)
+        conds, p = conds + fsql, p + fp
+        where = f" WHERE {' AND '.join(conds)}" if conds else ""
         return self._rows(entry, f"SELECT FIRST {int(n)} * FROM {entry['firebird_table']}{where} ORDER BY {k}", p)
 
     def window_page(self, entry, lo, hi, cursor, n):
         """Rows with lo <= marker < hi, in (marker, key) order, after `cursor` = (marker, key) of the last row seen."""
         m, k = entry["marker"], fb_column(entry, entry["key"])
+        fsql, fp = row_filter(entry)
         sql, p = f"SELECT FIRST {int(n)} * FROM {entry['firebird_table']} WHERE {m} >= ? AND {m} < ?", [lo, hi]
         if cursor:
             sql += f" AND ({m} > ? OR ({m} = ? AND {k} > ?))"
             p += [cursor[0], cursor[0], cursor[1]]
-        return self._rows(entry, f"{sql} ORDER BY {m}, {k}", p)
+        return self._rows(entry, "".join([sql, *(f" AND {c}" for c in fsql), f" ORDER BY {m}, {k}"]), p + fp)
 
     def dated_page(self, entry, since, after, n):
         """Rows dated `since` or later, by key (the recent documents whose lines are re-read)."""
         k, d = fb_column(entry, entry["key"]), fb_column(entry, entry["date_column"])
+        fsql, fp = row_filter(entry)
         sql, p = f"SELECT FIRST {int(n)} * FROM {entry['firebird_table']} WHERE {d} >= ?", [since]
         if after is not None:
             sql += f" AND {k} > ?"
             p.append(after)
-        return self._rows(entry, f"{sql} ORDER BY {k}", p)
+        return self._rows(entry, "".join([sql, *(f" AND {c}" for c in fsql), f" ORDER BY {k}"]), p + fp)
 
     def lines(self, entry, parent_keys):
         """ALL lines of these parents."""
         pc = fb_column(entry, entry["parent"]["column"])
         order = pc + (f", {fb_column(entry, entry['key'])}" if entry["key"] else "")
+        fsql, fp = row_filter(entry)
         out = []
         for i in range(0, len(parent_keys), IN_LIST):
             part = parent_keys[i : i + IN_LIST]
-            out += self._rows(entry, f"SELECT * FROM {entry['firebird_table']} WHERE {pc} IN ({','.join('?' * len(part))}) ORDER BY {order}", part)
+            where = " AND ".join([f"{pc} IN ({','.join('?' * len(part))})", *fsql])
+            out += self._rows(entry, f"SELECT * FROM {entry['firebird_table']} WHERE {where} ORDER BY {order}", part + fp)
         return out
 
 
@@ -223,6 +230,18 @@ class Session:
                 row = [v.read() if hasattr(v, "read") else v for v in row]
                 out.setdefault(tuple(norm_match(v) for v in row[:-1]), []).append(row[-1])
         return out
+
+
+def row_filter(entry):
+    """([SQL conditions], [parameters]) of the table's map `filter` (rows of a Firebird table shared by two endpoints). The column name is a
+    validated Firebird name; the values are always parameters, never part of the SQL text. A TODO value is never read."""
+    f = entry.get("filter")
+    if not f:
+        return [], []
+    vals = f["in"] if "in" in f else [f["equals"]]
+    require(IDENT.fullmatch(f["column"]) is not None and "TODO" not in vals,
+            f"{entry['firebird_table']}: the filter value is still TODO in the map. Nothing read.")
+    return ([f"{f['column']} = ?"] if "equals" in f else [f"{f['column']} IN ({','.join('?' * len(vals))})"]), list(vals)
 
 
 def norm_match(v):

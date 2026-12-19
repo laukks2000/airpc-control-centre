@@ -1080,6 +1080,137 @@ def check_keyless_and_supplier():
     print("keyless OK: row multisets (order and carry/_synced_at/_row_hash ignored, duplicates counted), PASS / REVIEW under 1% / FAIL, --api-null-ok, 5 samples cut at 80; supplier keeps trailing spaces and has outstanding marker-blind")
 
 
+# ---------------------------------------------------------------- 16. row filters (a Firebird table shared by two endpoints) and the new endpoints
+def check_filters_and_new_endpoints():
+    import contextlib
+    import io
+
+    new = {"supplierinvoice": "AP_PI", "supplierdebitnote": "AP_SD", "paymentvoucher": "GL_CB", "receiptvoucher": "GL_CB", "stockreceived": "ST_RC", "stocktransfer": "ST_XF"}
+    lines = {"supplierinvoice": "AP_PIDTL", "supplierdebitnote": "AP_SDDTL", "paymentvoucher": "GL_CBDTL", "receiptvoucher": "GL_CBDTL", "stockreceived": "ST_RCDTL", "stocktransfer": "ST_XFDTL"}
+    for ep, fb in new.items():
+        h, ln = MAP[ep], MAP[f"{ep}_sdsdocdetail"]
+        assert (h["firebird_table"], h["key"], h["kind"], h["marker"], h["verify"]) == (fb, "dockey", "header", "LASTMODIFIED", True), ep
+        assert (ln["firebird_table"], ln["key"], ln["kind"], ln["parent"], ln["marker"], ln["verify"]) == (
+            lines[ep], "dtlkey", "line", {"table": ep, "column": "dockey"}, None, True), ep
+        assert "changed" not in ln["resolve"], "the API has no `changed` column on these lines"
+    rules = {n: {c: r["kind"] for c, r in MAP[f"{n}_sdsdocdetail"]["resolve"].items()} for n in new}
+    assert rules == {"supplierinvoice": {"amountwithtax": "derive"}, "supplierdebitnote": {"amountwithtax": "derive"}, "paymentvoucher": {"amountwithtax": "derive"},
+                     "receiptvoucher": {"amountwithtax": "derive"}, "stockreceived": {"sdsserialnumber": "carry", "unitcost": "carry"},
+                     "stocktransfer": {"amountwithtax": "derive", "companyitemcode": "carry", "sdsserialnumber": "carry", "unitcost": "carry"}}, rules
+    assert MAP["paymentvoucher_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"] == {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": True}
+    for ep in ("paymentvoucher", "receiptvoucher"):
+        assert MAP[ep]["filter"] == {"column": "DOCTYPE", "equals": "TODO"} and fb_map.filter_todo(MAP[ep])
+        assert MAP[f"{ep}_sdsdocdetail"]["filter"] is None, "its lines are read through the filtered headers' keys"
+    assert [n for n, e in MAP.items() if fb_map.filter_todo(e)] == ["paymentvoucher", "receiptvoucher"]
+
+    # the loader: shapes, the column must be a column of the table, a shared Firebird table needs a filter, equal real filters are refused
+    def bad(edit, why):
+        try:
+            T.custom_map(edit)
+        except fb_map.MapError as ex:
+            assert why in str(ex), (why, str(ex))
+        else:
+            raise AssertionError(f"accepted: {why}")
+
+    ok = T.custom_map(lambda t: (t["paymentvoucher"].update(filter={"column": "DOCTYPE", "in": ["PV", "PV2"]}), t["receiptvoucher"].update(filter={"column": "DOCTYPE", "equals": "RV"})))
+    assert ok["paymentvoucher"]["filter"] == {"column": "DOCTYPE", "in": ["PV", "PV2"]} and not fb_map.filter_todo(ok["paymentvoucher"]) and not fb_map.filter_todo(ok["receiptvoucher"])
+    assert not [n for n, e in ok.items() if fb_map.filter_todo(e)]
+    bad(lambda t: t["paymentvoucher"].update(filter={"column": "NOPE", "equals": "PV"}), "filter column NOPE is not a column of this table")
+    bad(lambda t: t["paymentvoucher"].update(filter={"column": "doctype", "equals": "PV"}), "filter must be")
+    bad(lambda t: t["paymentvoucher"].update(filter={"column": "DOCTYPE"}), "filter must be")
+    bad(lambda t: t["paymentvoucher"].update(filter={"column": "DOCTYPE", "equals": "PV", "in": ["PV"]}), "filter must be")
+    bad(lambda t: t["paymentvoucher"].update(filter={"column": "DOCTYPE", "in": []}), "filter must be")
+    bad(lambda t: t["paymentvoucher"].update(filter={"column": "DOCTYPE", "in": ["A", "A"]}), "filter must be")
+    bad(lambda t: t["paymentvoucher"].update(filter={"column": "DOCTYPE", "equals": True}), "filter must be")
+    bad(lambda t: t["paymentvoucher"].update(filter="DOCTYPE = PV"), "filter must be")
+    bad(lambda t: t["receiptvoucher"].pop("filter"), "GL_CB is also mapped to paymentvoucher")
+    bad(lambda t: (t["paymentvoucher"].update(filter={"column": "DOCTYPE", "equals": "PV"}), t["receiptvoucher"].update(filter={"column": "DOCTYPE", "equals": "PV"})), "with the same filter")
+    bad(lambda t: t["stocktransfer"].update(firebird_table="ST_RC"), "ST_RC is also mapped to stockreceived")
+
+    # fb_source: a parameterised WHERE on every read, the value never in the SQL text, TODO never read
+    class Rec:
+        def __init__(self):
+            self.log, self.description = [], [("DOCKEY",), ("DOCTYPE",)]
+
+        def execute(self, sql, params=()):
+            self.log.append((sql, list(params)))
+
+        def fetchall(self):
+            return []
+
+    evil = "PV' OR '1'='1"
+    m = T.custom_map(lambda t: (t["paymentvoucher"].update(filter={"column": "DOCTYPE", "equals": evil}), t["receiptvoucher"].update(filter={"column": "DOCTYPE", "in": ["R1", "R2"]})))
+    cur = Rec()
+    se = fb_source.Session(cur)
+    se.header_page(m["paymentvoucher"], None, 5)
+    se.header_page(m["paymentvoucher"], 7, 5)
+    se.window_page(m["paymentvoucher"], 10, 20, (11, 3), 5)
+    se.dated_page(m["receiptvoucher"], dt.date(2026, 1, 1), 4, 5)
+    se.lines(m["paymentvoucher_sdsdocdetail"], [1, 2, 3])
+    reads = [(q, p) for q, p in cur.log if q != fb_source.BLOBS]
+    assert reads == [
+        ("SELECT FIRST 5 * FROM GL_CB WHERE DOCTYPE = ? ORDER BY DOCKEY", [evil]),
+        ("SELECT FIRST 5 * FROM GL_CB WHERE DOCKEY > ? AND DOCTYPE = ? ORDER BY DOCKEY", [7, evil]),
+        ("SELECT FIRST 5 * FROM GL_CB WHERE LASTMODIFIED >= ? AND LASTMODIFIED < ? AND (LASTMODIFIED > ? OR (LASTMODIFIED = ? AND DOCKEY > ?)) AND DOCTYPE = ? ORDER BY LASTMODIFIED, DOCKEY",
+         [10, 20, 11, 11, 3, evil]),
+        ("SELECT FIRST 5 * FROM GL_CB WHERE DOCDATE >= ? AND DOCKEY > ? AND DOCTYPE IN (?,?) ORDER BY DOCKEY", [dt.date(2026, 1, 1), 4, "R1", "R2"]),
+        ("SELECT * FROM GL_CBDTL WHERE DOCKEY IN (?,?,?) ORDER BY DOCKEY, DTLKEY", [1, 2, 3])], reads
+    assert not any(evil in q or "R1" in q for q, _ in reads), "values are parameters, never SQL text"
+    for tbl in ("paymentvoucher", "receiptvoucher"):  # TODO is refused at the source too
+        try:
+            fb_source.Session(Rec()).header_page(MAP[tbl], None, 5)
+        except fb_source.Stop as ex:
+            assert "still TODO" in str(ex)
+        else:
+            raise AssertionError("a TODO filter was read")
+    # a table without a filter reads exactly as before
+    cur = Rec()
+    fb_source.Session(cur).header_page(MAP["salesorder"], None, 5)
+    assert [q for q, _ in cur.log if q != fb_source.BLOBS] == ["SELECT FIRST 5 * FROM SL_SO ORDER BY DOCKEY"]
+
+    # end to end on the fake Firebird: only the filtered orders are loaded, an excluded order that changes is not picked up
+    w = T.World(tmap=T.custom_map(lambda t: t["salesorder"].update(filter={"column": "DOCNO", "in": ["SO-1", "SO-5"]})))
+    w.run("full")
+    assert sorted(r["docno"] for r in w.table()) == ["SO-1", "SO-5"] and len(w.table("salesorder_sdsdocdetail")) == 4
+    w.now += dt.timedelta(minutes=5)
+    w.db.execute("UPDATE SL_SO SET DOCAMT='9', LASTMODIFIED=? WHERE DOCKEY=2", (w.marker(w.now) - 10,))
+    assert w.run("incremental")["upserts"] == 0, "an order outside the filter is never read"
+    w.db.execute("UPDATE SL_SO SET DOCAMT='9', LASTMODIFIED=? WHERE DOCKEY=1", (w.marker(w.now) - 5,))
+    assert w.run("incremental")["upserts"] == 1
+
+    # the gate and --check-map refuse a TODO filter
+    why = fb_map.gate(MAP, {"paymentvoucher": fb_map.report_one(MAP["paymentvoucher"], [c.upper() for c in MAP["paymentvoucher"]["erp_columns"]])}, ["paymentvoucher"], set())
+    assert any("filter value is still TODO" in x for x in why), why
+    assert not any("TODO" in x for x in fb_map.gate(ok, {"paymentvoucher": fb_map.report_one(ok["paymentvoucher"], [c.upper() for c in ok["paymentvoucher"]["erp_columns"]])}, ["paymentvoucher"], set())), "set: no TODO reason"
+    wf = T.World()
+    wf.db.executescript("CREATE TABLE GL_CB (DOCKEY INTEGER, DOCTYPE TEXT); CREATE TABLE GL_CBDTL (DTLKEY INTEGER, DOCKEY INTEGER);")
+    ns = argparse.Namespace(command="full", tables="paymentvoucher", accept_missing="paymentvoucher", keep_dropped=False, skip_lines="")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = T.fs.command(ns, wf.cfg, CAT, MAP, wf.src, wf.st)
+    assert code == 2 and "paymentvoucher: the filter value is still TODO" in out.getvalue() and not wf.st.exists("erp_raw/paymentvoucher.parquet"), out.getvalue()
+
+    def check_map(tmap_edit):
+        doc = json.load(open(MAP_PATH))
+        if tmap_edit:
+            tmap_edit(doc["tables"])
+        d = tempfile.mkdtemp()
+        mp, cfgp = os.path.join(d, "m.json"), os.path.join(d, "site.json")
+        json.dump(doc, open(mp, "w"))
+        json.dump({"mapPath": mp, "firebirdHost": "h", "firebirdDatabase": "d", "readerUser": "R", "storageAccount": "a", "storageContainer": "c"}, open(cfgp, "w"))
+        o = io.StringIO()
+        with contextlib.redirect_stdout(o):
+            c = T.fs.main(["--check-map", "--config", cfgp])
+        return c, o.getvalue()
+
+    code, text = check_map(None)
+    assert code == 2 and "REFUSED: the row filter of 2 tables still says TODO" in text and "paymentvoucher: GL_CB where DOCTYPE = TODO" in text, text
+    assert "python fb_discover.py --config site.json --distinct GL_CB.DOCTYPE" in text, text
+    code, text = check_map(lambda t: (t["paymentvoucher"].update(filter={"column": "DOCTYPE", "equals": "PV"}), t["receiptvoucher"].update(filter={"column": "DOCTYPE", "equals": "RV"})))
+    assert code == 0 and "REFUSED" not in text, text
+    print("filters OK: parameterised WHERE on every read, TODO refused by check-map, the gate and the source, shared tables need a filter; six new endpoints mapped")
+
+
 if __name__ == "__main__":
     check_drop_and_concat()
     check_gate()
@@ -1099,4 +1230,5 @@ if __name__ == "__main__":
     check_customer_and_null_evidence()
     check_journal_guess()
     check_keyless_and_supplier()
+    check_filters_and_new_endpoints()
     print("\nresolve tools tests OK")

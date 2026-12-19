@@ -836,6 +836,144 @@
    "kind": "master",
    "marker": "LASTMODIFIED",
    "verify": true
+  },
+  "supplierinvoice": {
+   "firebird_table": "AP_PI",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "supplierinvoice_sdsdocdetail": {
+   "firebird_table": "AP_PIDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "supplierinvoice",
+    "column": "dockey"
+   },
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true}
+   },
+   "verify": true
+  },
+  "supplierdebitnote": {
+   "firebird_table": "AP_SD",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "supplierdebitnote_sdsdocdetail": {
+   "firebird_table": "AP_SDDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "supplierdebitnote",
+    "column": "dockey"
+   },
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true}
+   },
+   "verify": true
+  },
+  "paymentvoucher": {
+   "firebird_table": "GL_CB",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "filter": {"column": "DOCTYPE", "equals": "TODO"},
+   "verify": true
+  },
+  "paymentvoucher_sdsdocdetail": {
+   "firebird_table": "GL_CBDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "paymentvoucher",
+    "column": "dockey"
+   },
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true}
+   },
+   "verify": true
+  },
+  "receiptvoucher": {
+   "firebird_table": "GL_CB",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "filter": {"column": "DOCTYPE", "equals": "TODO"},
+   "verify": true
+  },
+  "receiptvoucher_sdsdocdetail": {
+   "firebird_table": "GL_CBDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "receiptvoucher",
+    "column": "dockey"
+   },
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true}
+   },
+   "verify": true
+  },
+  "stockreceived": {
+   "firebird_table": "ST_RC",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "stockreceived_sdsdocdetail": {
+   "firebird_table": "ST_RCDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "stockreceived",
+    "column": "dockey"
+   },
+   "marker": null,
+   "resolve": {
+    "sdsserialnumber": {"carry": true, "verify": true},
+    "unitcost": {"carry": true, "verify": true}
+   },
+   "verify": true
+  },
+  "stocktransfer": {
+   "firebird_table": "ST_XF",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "stocktransfer_sdsdocdetail": {
+   "firebird_table": "ST_XFDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "stocktransfer",
+    "column": "dockey"
+   },
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
+    "companyitemcode": {"carry": true, "verify": true},
+    "sdsserialnumber": {"carry": true, "verify": true},
+    "unitcost": {"carry": true, "verify": true}
+   },
+   "verify": true
   }
  }
 }

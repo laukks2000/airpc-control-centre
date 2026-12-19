@@ -109,8 +109,14 @@ def load_map(path, catalog):
         if forbidden(fb):
             bad(f"{fb} is a system, user or registration table: never read")
         if fb in seen:
-            bad(f"{fb} is also mapped to {seen[fb]}")
-        seen[fb] = name
+            def picks(x):  # a header or master picks its rows with its own filter; a line table is read through its parent's keys
+                return bool(x.get("filter")) or (x.get("kind") == "line" and bool(tables.get((x.get("parent") or {}).get("table"), {}).get("filter")))
+
+            if not (picks(e) and picks(tables[seen[fb]])):
+                bad(f"{fb} is also mapped to {seen[fb]} (a Firebird table shared by two endpoints needs a filter on the header, or on the table itself)")
+            if e.get("filter") and e["filter"] == tables[seen[fb]].get("filter") and not filter_todo(e):
+                bad(f"{fb} is also mapped to {seen[fb]} with the same filter: the two would read the same rows")
+        seen.setdefault(fb, name)
         if e.get("kind") not in KINDS:
             bad(f"kind must be one of {KINDS}")
         if e.get("marker") not in (None, "LASTMODIFIED"):
@@ -140,6 +146,19 @@ def load_map(path, catalog):
             bad("date_column must be a date column of a header table")
         if not isinstance(e.get("trim_trailing_spaces", True), bool):
             bad(f"trim_trailing_spaces must be true or false (a JSON boolean, not {e['trim_trailing_spaces']!r})")
+        flt = e.get("filter")
+        if flt is not None:
+            ok = isinstance(flt, dict) and set(flt) in ({"column", "equals"}, {"column", "in"}) and isinstance(flt["column"], str)
+            ok = ok and IDENT.fullmatch(flt["column"]) is not None
+            vals = ([flt["equals"]] if "equals" in flt else flt["in"]) if ok else None
+            ok = ok and isinstance(vals, list) and vals and len(set(map(str, vals))) == len(vals)
+            ok = ok and all(isinstance(v, (str, int)) and not isinstance(v, bool) for v in vals)
+            if not ok:
+                bad('filter must be {"column": FIREBIRD_COLUMN, "equals": value} or {"column": FIREBIRD_COLUMN, "in": [values]}')
+            back = {v: k for k, v in ren.items()}
+            listed = {back.get(c, c.upper()) for c in cols} | set(drop)
+            if flt["column"] not in listed:
+                bad(f"filter column {flt['column']} is not a column of this table (an API column, a renamed one, or a Firebird-only one listed in drop)")
         mb = e.get("marker_blind_columns", [])
         if not isinstance(mb, list) or not all(isinstance(c, str) and c in cols for c in mb) or (mb and e["kind"] == "line"):
             bad("marker_blind_columns must be a list of columns of a header or master table (compare_full explains a change in them that moves no marker)")
@@ -148,7 +167,7 @@ def load_map(path, catalog):
         read = {a for r in res.values() if r["kind"] == "derive" for a in r["derive"]["args"] if a in inputs}
         if e["kind"] == "line" and not any(k in cols for k in ("dtlkey", "autokey")) and any(r["kind"] in ("api", "carry") for r in res.values()):
             bad("api and carry columns of a line table need a line key (dtlkey or autokey) to match the stored lines by")
-        out[name] = {**e, "trim_trailing_spaces": e.get("trim_trailing_spaces", True), "renames": ren, "drop": drop, "verify": bool(e.get("verify")), "endpoint": endpoint,
+        out[name] = {**e, "filter": flt, "trim_trailing_spaces": e.get("trim_trailing_spaces", True), "renames": ren, "drop": drop, "verify": bool(e.get("verify")), "endpoint": endpoint,
                      "erp_columns": cols, "resolve": res, "hidden": frozenset(read),
                      "unwritten": frozenset(c for c, r in res.items() if r["kind"] in UNWRITTEN)}
     for name, e in out.items():  # merge() drops the lines of a changed header from every child table: all must be fed
@@ -261,12 +280,20 @@ def pending_rules(tmap):
     return [(c, t, n, sorted(v)) for (c, t, n), v in sorted(groups.items())]
 
 
+def filter_todo(entry):
+    """True when the table's row filter still has the placeholder TODO (the values are set by the user after fb_discover.py --distinct)."""
+    f = entry.get("filter") or {}
+    return "TODO" in (f["in"] if "in" in f else [f.get("equals")])
+
+
 def gate(tmap, reports, tables, accept, allow_verify=False):
     """Reasons a full load must not start (empty list = go). `reports` = {table: report_one(...)}. `allow_verify`: a table marked
     verify no longer blocks (firebird_sync.command only passes it for a scratch folder)."""
     why = []
     for t in tables:
         e, r = tmap[t], reports[t]
+        if filter_todo(e):
+            why.append(f"{t}: the filter value is still TODO in the map. Set it (fb_discover.py --distinct), then load")
         if e["verify"] and not allow_verify:
             why.append(f"{t}: marked verify in the map. Check it with the DBA, then remove the flag")
         why += [f"{t}: {p}" for p in r["problems"]]

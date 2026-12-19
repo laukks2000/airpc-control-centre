@@ -177,9 +177,17 @@ row count. FAIL: more. `--api-null-ok COL`: an API row with NULL in that column 
 being loaded is printed. Without the flag nothing changes. To promote a table that passed `compare_full`, remove its `verify` flag from the map
 (a separate step) and load it normally: `erp_raw` never receives a flagged table.
 
+**Row filter (`"filter"` in the map):** a Firebird table shared by two endpoints (GL_CB for paymentvoucher and receiptvoucher) gives each a
+`"filter": {"column": "DOCTYPE", "equals": "<value>"}` (or `"in": [..]`). Every read of that table adds it as a parameterised `AND <column> = ?`
+(never string-built SQL). `--check-map` rejects a column that is not a column of the table (an API column, a renamed one or a Firebird-only one
+listed in `drop`) and two equal filters. The placeholder value `TODO` is accepted by the loader but refused by `--check-map` (exit code 2), by the
+full-load gate and by the source itself, until the real value is set. A line table is read through its parent's keys, so it needs no filter of its own
+when its header has one. `fb_discover.py --distinct GL_CB.DOCTYPE` shows the values (see below).
+
 **`fb_discover.py`:** read-only, metadata only (RDB$RELATIONS, RDB$RELATION_FIELDS: names, no rows). For each endpoint (and line table) the map
 lacks, it scores the Firebird tables by shared column names, prints the top 3, writes `dba_request/discovered.csv` and a `GRANT SELECT ... TO
 AIRPC_READ;` block (candidates of 60% or more, then `COMMIT;`). System, `SY_*`, `REG*`, `USERS_RIGHT` and already mapped tables are left out.
+`--distinct TABLE.COLUMN[,..]` instead prints the values of those columns and how often each occurs (`GROUP BY`, 50 at most), never from a left-out table.
 
 **A table with no marker** (`"marker": null` in the map; a line table follows its header's) cannot prove an edit. New and deleted still work by key.
 Every differing column on joined keys is an *unverifiable edit (no marker)*, never UNEXPLAINED and never PASS by default: per column the count, the

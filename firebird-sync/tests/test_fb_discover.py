@@ -23,12 +23,15 @@ MAP = fb_map.load_map(os.path.join(HERE, "..", "firebird_map.json"), CAT)
 
 
 class Cursor:
-    def __init__(self, log, meta):
-        self.log, self.meta, self.rows = log, meta, []
+    def __init__(self, log, meta, groups=None):
+        self.log, self.meta, self.groups, self.rows = log, meta, groups or {}, []
 
     def execute(self, sql, params=()):
         self.log.append(sql)
-        self.rows = [("PROBE_READER", "NONE", "TRUE", DB, "TCPv4", "TRUE")] if "RDB$GET_CONTEXT" in sql else self.meta
+        if "BADCOL" in sql:
+            raise RuntimeError("Column unknown BADCOL")
+        self.rows = ([("PROBE_READER", "NONE", "TRUE", DB, "TCPv4", "TRUE")] if "RDB$GET_CONTEXT" in sql
+                     else self.groups.get(sql.split(" FROM ")[1].split()[0], []) if "GROUP BY" in sql else self.meta)
 
     def fetchone(self):
         return self.rows[0]
@@ -118,6 +121,32 @@ def main():
             raise AssertionError("ran without allowLiveRead")
         except SystemExit as e:
             assert "allowLiveRead is not true" in str(e) and sql_log == []
+    # --distinct: one grouped SELECT per TABLE.COLUMN, 50 at most, never a table that is left out
+    def distinct(*args, allow=True, groups=None):
+        log, out = [], io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "site.json")
+            json.dump({"firebirdHost": "h", "firebirdDatabase": DB, "readerUser": "PROBE_READER", "storageAccount": "x", "storageContainer": "y",
+                       "allowLiveRead": allow}, open(cfg, "w"))
+            with contextlib.redirect_stdout(out):
+                try:
+                    code = fb_discover.main(["--config", cfg, "--distinct", *args], opener=lambda: (Con(Cursor(log, [], groups)), "tpb"))
+                except SystemExit as e:
+                    code = e.code
+        return code, out.getvalue(), [q for q in log if "RDB$GET_CONTEXT" not in q]
+
+    many = [(f"V{i}", 100 - i) for i in range(50)]
+    code, text, reads = distinct("gl_cb.doctype, ST_ITEM_PRICE.BADCOL,ST_ITEM_COMPANY.CTYPE", groups={"GL_CB": [("PV", 90), ("OR", 7)], "ST_ITEM_COMPANY": many})
+    assert code == 0 and reads == ["SELECT FIRST 50 DOCTYPE, COUNT(*) FROM GL_CB GROUP BY DOCTYPE ORDER BY 2 DESC",
+                                   "SELECT FIRST 50 BADCOL, COUNT(*) FROM ST_ITEM_PRICE GROUP BY BADCOL ORDER BY 2 DESC",
+                                   "SELECT FIRST 50 CTYPE, COUNT(*) FROM ST_ITEM_COMPANY GROUP BY CTYPE ORDER BY 2 DESC"], reads
+    assert "GL_CB.DOCTYPE:\n   'PV' x90; 'OR' x7\n" in text and "not read: RuntimeError: Column unknown BADCOL" in text and "(capped at 50 values)" in text, text
+    assert "GRANT" not in text, "the discovery did not run"
+    for bad in ("SY_USER.CODE", "REGUSER.X", "USERS_RIGHT.X", "RDB$FIELDS.X", "MON$STATEMENTS.X", "SEC$USERS.X", "GL_CB", "GL_CB.DOC TYPE", "GL_CB.A;DROP TABLE X", "SL_SO.A,SY_TOKEN.B"):
+        code, text, reads = distinct(bad)
+        assert isinstance(code, str) and code.startswith("--distinct:") and reads == [], (bad, code)
+    code, text, reads = distinct("GL_CB.DOCTYPE", allow=False)
+    assert isinstance(code, str) and "allowLiveRead is not true" in code and reads == []
     assert fb_discover.left_out("sy_user") and not fb_discover.left_out("AR_PAYMENT")
     print("fb_discover tests OK: metadata query only, top 3 by overlap, left-out and mapped tables never offered, GRANT >= 60% then COMMIT, allowLiveRead required")
 

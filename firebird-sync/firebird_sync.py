@@ -831,10 +831,18 @@ def main(argv=None):
         print(f"map OK: {len(tmap)} tables. verify: {sorted(t for t, e in tmap.items() if e['verify'])}")
         print(f"rules: {sum(len(e['resolve']) for e in tmap.values())} resolve rules in {sum(bool(e['resolve']) for e in tmap.values())} tables")
         print(f"not in the map (stay on the API sync): {left}")
+        todo = sorted(t for t, e in tmap.items() if fb_map.filter_todo(e))
         pend = fb_map.pending_rules(tmap)
         print(f"\nrules still marked verify ({sum(len(x[3]) for x in pend)} table columns; they do not block a full load):")
         for col, text, need, tabs in pend:
             print(f"  {col}: {text}\n      needs: {need}\n      in {len(tabs)}: {', '.join(tabs)}")
+        if todo:
+            print(f"\nREFUSED: the row filter of {len(todo)} tables still says TODO; a full load refuses them until it is set (fb_discover.py --distinct):")
+            for t in todo:
+                print(f"  {t}: {tmap[t]['firebird_table']} where {tmap[t]['filter']['column']} = TODO")
+            cols = sorted({f"{tmap[t]['firebird_table']}.{tmap[t]['filter']['column']}" for t in todo})
+            print(f"\nTo see the values, run on the computer cleared to read Firebird:\n  python fb_discover.py --config site.json --distinct {','.join(cols)}")
+            return 2
         return 0
     if not a.command and not a.map_report:
         p.error("give a command (full, incremental, reconcile, compact) or --map-report")

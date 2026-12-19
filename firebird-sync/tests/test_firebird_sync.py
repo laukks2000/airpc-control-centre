@@ -421,7 +421,7 @@ def check_resolve_rules():
     assert res["derive"].get("null_if_zero") and not res["verify"], "verified on salesorder: no verify flag"
     others = [t for t, e in MAP.items() if t != "salesorder_sdsdocdetail" and "amountwithtax" in e["resolve"]]
     done = {"salesquotation_sdsdocdetail", "purchasedebitnote_sdsdocdetail", "purchaserequest_sdsdocdetail"}  # passed compare_full: flag removed
-    assert len(others) == 19 and {t for t in others if not MAP[t]["resolve"]["amountwithtax"]["verify"]} == done, "the other 16 stay to be verified"
+    assert len(others) == 24 and {t for t in others if not MAP[t]["resolve"]["amountwithtax"]["verify"]} == done, "the other 21 stay to be verified (16 older + 5 new endpoints)"
     # bad rules are refused when the map loads
     bads = {"null_if_zero on a concat": {"derive": {"op": "concat", "args": ["amount", "taxamt"], "null_if_zero": True}},
             "null_if_zero not a bool": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": "yes"}},
