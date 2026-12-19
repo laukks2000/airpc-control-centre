@@ -39,3 +39,6 @@ airpc-build.*/
 
 # all PDFs stay out of git (the firebird-sync install guide is built from a script)
 *.pdf
+
+# DBA request lists (names only, regenerated from the map and catalog)
+firebird-sync/dba_request/
