@@ -7,6 +7,9 @@ columns on one side only, column order, types, and every difference, which is so
   new                        only in the trial (lines: their header is only in the trial)
   deleted in source          only in the API file (lines: their header is only in the API file)
   printed since the API pull printcount is higher in the trial
+  marker-blind change        a header row whose updatecount AND lastmodified are unchanged, in a column listed under
+                             "marker_blind_columns" of that table in firebird_map.json (the ERP changes it without touching
+                             either marker, e.g. a payment or an e-invoice status). Counted per column. Other columns: UNEXPLAINED
   API side decoded           the trial holds base64 and its decoded bytes (utf-8, then cp1252) equal the API text (legacy import)
   API NULL (legacy import)   --api-null-ok COL,COL: the API value is NULL for these columns, not compared
   UNEXPLAINED                anything else. PASS only when this is 0 (and columns, order and types match); exit code 0 / 1.
@@ -197,7 +200,12 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None):
         trial.select([key, *cols]).rename_columns([key, *(f"t__{c}" for c in cols)]), keys=key, join_type="inner")
     say(f"   joined on {key}: {joined.num_rows:,} rows in both")
     edited = member(joined[ref], g["edited"]) if ref in joined.column_names else member(joined[key], None)
-    any_edit = any_print = any_dec = any_un = pa.array([False] * joined.num_rows, pa.bool_())  # immutable: or_ makes new arrays
+    blind_cols = entry.get("marker_blind_columns") or []
+    still = None  # rows whose two markers did not move; None = a marker is missing, so nothing is marker-blind
+    if blind_cols and all(m in cols for m in ("updatecount", "lastmodified")):
+        still = pc.invert(pc.or_(differing(joined["updatecount"], joined["t__updatecount"]), differing(joined["lastmodified"], joined["t__lastmodified"])))
+    blind_n = {}
+    any_edit = any_print = any_dec = any_un = any_blind = pa.array([False] * joined.num_rows, pa.bool_())  # immutable: or_ makes new arrays
     for c in cols:
         try:
             bad = differing(joined[c], joined[f"t__{c}"])
@@ -219,15 +227,18 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None):
             rows.append({"column": c, "kind": "compared", "rows_differ": joined.num_rows, "note": "types cannot be compared"})
             why.append(f"{c}: types cannot be compared")
             continue
-        by_edit, unexplained = pc.and_(bad, edited), pc.and_(bad, pc.invert(edited))
-        any_edit, any_un = pc.or_(any_edit, by_edit), pc.or_(any_un, unexplained)
-        n_ed, n_un, n_pr = count(by_edit), count(unexplained), 0 if printed is None else count(printed)
-        rows.append({"column": c, "kind": "compared", "rows_differ": n_ed + n_un + n_pr, "updatecount_changed": n_ed if known else "",
-                     "printed": n_pr, "unexplained": n_un})
-        if n_ed + n_un + n_pr:
-            parts = [f"{n:,} {w}" for n, w in ((n_ed, "edited"), (n_pr, "printed since the API pull"), (n_un, "UNEXPLAINED")) if n]
+        by_edit = pc.and_(bad, edited)
+        blind = pc.and_(pc.and_(bad, pc.invert(edited)), still) if c in blind_cols and still is not None else member(joined[key], None)
+        unexplained = pc.and_(pc.and_(bad, pc.invert(edited)), pc.invert(blind))
+        any_edit, any_un, any_blind = pc.or_(any_edit, by_edit), pc.or_(any_un, unexplained), pc.or_(any_blind, blind)
+        n_ed, n_un, n_bl, n_pr = count(by_edit), count(unexplained), count(blind), 0 if printed is None else count(printed)
+        blind_n[c] = n_bl
+        rows.append({"column": c, "kind": "compared", "rows_differ": n_ed + n_un + n_bl + n_pr, "updatecount_changed": n_ed if known else "",
+                     "printed": n_pr, "marker_blind": n_bl, "unexplained": n_un})
+        if n_ed + n_un + n_bl + n_pr:
+            parts = [f"{n:,} {w}" for n, w in ((n_ed, "edited"), (n_pr, "printed since the API pull"), (n_bl, "marker-blind change"), (n_un, "UNEXPLAINED")) if n]
             ex = joined.filter(unexplained).slice(0, 3).select([key, c, f"t__{c}"]).to_pylist()
-            say(f"   {c}: {n_ed + n_un + n_pr:,} differ: {', '.join(parts)}" + "".join(
+            say(f"   {c}: {n_ed + n_un + n_bl + n_pr:,} differ: {', '.join(parts)}" + "".join(
                 f"; {key}={r[key]} API {r[c]!r} trial {r[f't__{c}']!r}" for r in ex))
         if n_un:
             why.append(f"{c}: {n_un:,} rows differ, UNEXPLAINED")
@@ -240,7 +251,8 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None):
         rows.append({"column": c, "kind": f"rule: {kind}", "trial_null": nulls, "note": "column absent in the trial" if c not in t_cols else ""})
         say(f"   {c}: rule {kind}, not compared; {nulls:,} of {trial.num_rows:,} NULL in the trial")
     say(f"   summary: edited {count(any_edit) + n_edited:,} | new {n_new:,} | deleted in source {n_deleted:,} | printed since the API pull "
-        f"{count(any_print):,} | API side decoded (legacy import) {count(any_dec):,} | UNEXPLAINED {count(any_un) + n_lost + n_extra:,}")
+        f"{count(any_print):,} | API side decoded (legacy import) {count(any_dec):,} | marker-blind change {count(any_blind):,}"
+        + (f" ({', '.join(f'{c} {n:,}' for c, n in blind_n.items() if n)})" if any(blind_n.values()) else "") + f" | UNEXPLAINED {count(any_un) + n_lost + n_extra:,}")
     return rows, why
 
 
@@ -272,7 +284,7 @@ def run(a, storage, say=print):
         rows, why = compare(name, tmap[name], api, trial, say, null_ok, parent)
         path = f"compare_{name}.csv"
         with open(path, "w", newline="") as f:
-            w = csv.DictWriter(f, ["column", "kind", "api_type", "trial_type", "rows_differ", "updatecount_changed", "printed", "unexplained", "api_null", "trial_null", "note"])
+            w = csv.DictWriter(f, ["column", "kind", "api_type", "trial_type", "rows_differ", "updatecount_changed", "printed", "marker_blind", "unexplained", "api_null", "trial_null", "note"])
             w.writeheader()
             w.writerows(rows)
         out[name] = why

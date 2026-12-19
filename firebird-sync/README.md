@@ -151,6 +151,7 @@ when UNEXPLAINED is 0, else FAIL (exit code 1):
 | new | only in the trial (a line: its header is only in the trial) |
 | deleted in source | only in the API file (a line: its header is only in the API file) |
 | printed since the API pull | `printcount` is higher in the trial |
+| marker-blind change | header row, `updatecount` and `lastmodified` unchanged, in a column listed under `marker_blind_columns` of that table in `firebird_map.json` (seeded: `customerinvoice` paymentamt; `salescreditnote` eiv_*, irbm_*). Counted per column; other columns stay UNEXPLAINED |
 | API side decoded (legacy import) | the trial holds base64 and its decoded bytes (utf-8, then cp1252) equal the API text |
 | API NULL (legacy import) | `--api-null-ok COL,COL`: these columns are not compared where the API value is NULL |
 | UNEXPLAINED | anything else, e.g. a different value with the same `updatecount`, or a line under an unchanged header |

@@ -37,5 +37,5 @@ airpc-build.*/
 /firebird-sync/api-fields.csv
 /firebird-sync/resolve.suggested.json
 
-# firebird-sync: the install guide PDF is built from a script, not kept in git
-/firebird-sync/Server-Install-Guide.pdf
+# all PDFs stay out of git (the firebird-sync install guide is built from a script)
+*.pdf

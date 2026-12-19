@@ -421,7 +421,11 @@ def check_const_rule():
 
     # the real map: the six line tables carry it, salesorder's header drops it; null_if_zero as asked for each
     consts = sorted(n for n, e in MAP.items() if e["resolve"].get("changed", {}).get("kind") == "const")
-    assert consts == sorted(f"{n}_sdsdocdetail" for n in ("salesorder", "salesinvoice", "deliveryorder", "purchaseorder", "purchaseinvoice", "goodsreceived")), consts
+    six = ("salesorder", "salesinvoice", "deliveryorder", "purchaseorder", "purchaseinvoice", "goodsreceived")
+    ten = ("cashsales", "customerinvoice", "customerdebitnote", "salesdebitnote", "salescreditnote", "salescancellednote",
+           "purchasecancellednote", "purchasereturned", "stockadjustment", "stockissue")  # batch 2
+    assert consts == sorted(f"{n}_sdsdocdetail" for n in (*six, *ten)), consts
+    assert all(MAP[f"{n}_sdsdocdetail"]["resolve"]["changed"]["const"] == "false" for n in ten)
     assert MAP["salesorder"]["resolve"]["changed"]["kind"] == "drop"
     nz = {n: MAP[f"{n}_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"].get("null_if_zero", False)
           for n in ("salesorder", "salesinvoice", "purchaseorder", "purchaseinvoice", "deliveryorder", "goodsreceived")}
@@ -445,6 +449,76 @@ def check_const_rule():
     print("const OK: written on every line row and in the hash; the header's drop writes no column; null_if_zero true/false per table")
 
 
+def check_batch2():
+    # salescreditnote header: carry (stored value kept, NULL for a new key), so the file has the API file's columns
+    sc = MAP["salescreditnote"]
+    carried = ("changed", "docnosetkey", "im_scan_autokey")
+    assert {c: sc["resolve"][c]["kind"] for c in carried} == dict.fromkeys(carried, "carry")
+    assert sc["unwritten"] >= set(carried) and not {r["kind"] for c, r in sc["resolve"].items() if c not in carried}
+
+    def carry_changed(t):  # same rule on the fake header, which has the Firebird column
+        t["salesorder"]["resolve"]["changed"] = {"carry": True}
+
+    w = T.World(tmap=T.custom_map(carry_changed))
+    w.run("full")
+    add_column(w, "salesorder", "changed", lambda r: f"C{r['dockey']}")
+    add_column(w, "salesorder", "_row_hash", lambda r: "hash-written-by-the-api-sync")  # every row looks changed to the next full
+    w.db.execute("INSERT INTO SL_SO VALUES (6, 'SO-6', '2025-06-01', '100.5', 1, ?, 0, 'x')", (w.u - 5,))
+    w.run("full")
+    heads = {x["dockey"]: x for x in w.table()}
+    assert heads[3]["changed"] == "C3" and "changed" in heads[6] and heads[6]["changed"] is None, "stored value kept, NULL for the new key, column written"
+
+    # marker_blind_columns: validated, and seeded as asked
+    assert MAP["customerinvoice"]["marker_blind_columns"] == ["paymentamt"]
+    assert MAP["salescreditnote"]["marker_blind_columns"] == ["eiv_utc", "eiv_received_utc", "eiv_validated_utc", "irbm_status", "irbm_uuid", "irbm_longid"]
+    for entry, why in ((lambda t: t["salesorder_sdsdocdetail"].update(marker_blind_columns=["qty"]), "line table"),
+                       (lambda t: t["salesorder"].update(marker_blind_columns=["nope"]), "unknown column"),
+                       (lambda t: t["salesorder"].update(marker_blind_columns="docno"), "not a list")):
+        try:
+            T.custom_map(entry)
+        except fb_map.MapError as ex:
+            assert "marker_blind_columns" in str(ex), ex
+        else:
+            raise AssertionError(f"marker_blind_columns: {why} must be refused")
+
+    # classification: same updatecount and lastmodified + a listed column = marker-blind; an unlisted column or a moved marker is not
+    t0, t1 = dt.datetime(2026, 1, 1), dt.datetime(2026, 2, 1)
+    entry = {**MAP["salesorder"], "marker_blind_columns": ["docno", "docdesc"]}
+
+    def header(keys, **over):
+        n = len(keys)
+        cols = {"dockey": pa.array(keys, pa.int64()), "docno": pa.array([f"SO{k}" for k in keys]), "docdesc": pa.array(["d"] * n),
+                "other": pa.array(["o"] * n), "updatecount": pa.array([1] * n, pa.int64()), "lastmodified": pa.array([t0] * n, pa.timestamp("us"))}
+        cols.update(over)
+        return pa.table(cols)
+
+    def run(api, trial):
+        said = []
+        rows, why = compare_full.compare("t", entry, api, trial, said.append)
+        return rows, why, said
+
+    api = header([1, 2, 3, 4, 5])
+    trial = header([1, 2, 3, 4, 5], docno=pa.array(["SO1", "x", "x", "SO4", "SO5"]), docdesc=pa.array(["d", "x", "d", "d", "d"]))
+    rows, why, said = run(api, trial)
+    assert why == [], (why, said)  # docno x2 and docdesc x1 differ: all marker-blind
+    assert {r["column"]: r["marker_blind"] for r in rows if r["kind"] == "compared" and r["marker_blind"]} == {"docno": 2, "docdesc": 1}
+    assert any("marker-blind change 2 (docno 2, docdesc 1) | UNEXPLAINED 0" in s for s in said), said  # 2 documents; 3 cells counted per column
+    assert any("docno: 2 differ: 2 marker-blind change" in s for s in said), said
+    # a row that differs in a column not on the list stays UNEXPLAINED, even next to a listed one
+    rows, why, said = run(api, header([1, 2, 3, 4, 5], docno=pa.array(["SO1", "x", "SO3", "SO4", "SO5"]), other=pa.array(["o", "x", "o", "o", "o"])))
+    assert why == ["other: 1 rows differ, UNEXPLAINED"], why
+    assert any("UNEXPLAINED 1" in s and "marker-blind change 1 (docno 1)" in s for s in said), said
+    # a moved lastmodified is not blind (and a moved updatecount is an ordinary edit)
+    rows, why, _ = run(api, header([1, 2, 3, 4, 5], docno=pa.array(["x", "SO2", "SO3", "SO4", "SO5"]), lastmodified=pa.array([t1] + [t0] * 4, pa.timestamp("us"))))
+    assert why == ["docno: 1 rows differ, UNEXPLAINED", "lastmodified: 1 rows differ, UNEXPLAINED"], why
+    rows, why, _ = run(api, header([1, 2, 3, 4, 5], docno=pa.array(["x", "SO2", "SO3", "SO4", "SO5"]), updatecount=pa.array([2, 1, 1, 1, 1], pa.int64())))
+    assert why == [], why
+    # a table with no list: the same difference is UNEXPLAINED
+    said = []
+    assert compare_full.compare("t", MAP["salesorder"], api, trial, said.append)[1] == ["docno: 2 rows differ, UNEXPLAINED", "docdesc: 1 rows differ, UNEXPLAINED"]
+    print("batch 2 OK: carry on the salescreditnote header, marker-blind classification per column")
+
+
 if __name__ == "__main__":
     check_drop_and_concat()
     check_gate()
@@ -453,5 +527,6 @@ if __name__ == "__main__":
     check_compare_full()
     check_compare_verdict()
     check_null_if_zero_and_changed()
+    check_batch2()
     check_const_rule()
     print("\nresolve tools tests OK")

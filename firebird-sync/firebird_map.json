@@ -106,6 +106,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
@@ -204,6 +205,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true}
    }
   },
@@ -212,7 +214,8 @@
    "key": "dockey",
    "kind": "header",
    "marker": "LASTMODIFIED",
-   "date_column": "docdate"
+   "date_column": "docdate",
+   "marker_blind_columns": ["paymentamt"]
   },
   "customerinvoice_sdsdocdetail": {
    "firebird_table": "AR_IVDTL",
@@ -224,6 +227,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true}
    }
   },
@@ -426,6 +430,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
@@ -539,6 +544,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
@@ -561,6 +567,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true}
    }
@@ -570,7 +577,13 @@
    "key": "dockey",
    "kind": "header",
    "marker": "LASTMODIFIED",
-   "date_column": "docdate"
+   "date_column": "docdate",
+   "resolve": {
+    "changed": {"carry": true, "verify": true},
+    "docnosetkey": {"carry": true, "verify": true},
+    "im_scan_autokey": {"carry": true, "verify": true}
+   },
+   "marker_blind_columns": ["eiv_utc", "eiv_received_utc", "eiv_validated_utc", "irbm_status", "irbm_uuid", "irbm_longid"]
   },
   "salescreditnote_sdsdocdetail": {
    "firebird_table": "SL_CNDTL",
@@ -582,6 +595,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
@@ -604,6 +618,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true}
@@ -703,7 +718,10 @@
     "table": "stockadjustment",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "changed": {"const": "false"}
+   }
   },
   "stockcategory": {
    "firebird_table": "ST_CATEGORY",
@@ -734,6 +752,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "sdsserialnumber": {"carry": true, "verify": true},
     "unitcost": {"carry": true, "verify": true}
    }

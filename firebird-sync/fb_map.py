@@ -138,6 +138,9 @@ def load_map(path, catalog):
             bad("renames must be {FIREBIRD_NAME: erp_raw_name} and drop a list of FIREBIRD_NAMEs")
         if e.get("date_column") and (e["kind"] == "line" or e["date_column"] not in cols):
             bad("date_column must be a date column of a header table")
+        mb = e.get("marker_blind_columns", [])
+        if not isinstance(mb, list) or not all(isinstance(c, str) and c in cols for c in mb) or (mb and e["kind"] != "header"):
+            bad("marker_blind_columns must be a list of columns of a header table (compare_full explains a change in them that moves no marker)")
         inputs = {ren.get(c, c.lower()) for c in drop}
         res = _resolve(e, set(cols), inputs, bad)
         read = {a for r in res.values() if r["kind"] == "derive" for a in r["derive"]["args"] if a in inputs}
