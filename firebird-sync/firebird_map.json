@@ -843,6 +843,7 @@
    "kind": "header",
    "marker": "LASTMODIFIED",
    "date_column": "docdate",
+   "marker_blind_columns": ["paymentamt"],
    "verify": true
   },
   "supplierinvoice_sdsdocdetail": {
@@ -855,6 +856,7 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true}
    },
    "verify": true
@@ -887,7 +889,7 @@
    "kind": "header",
    "marker": "LASTMODIFIED",
    "date_column": "docdate",
-   "filter": {"column": "DOCTYPE", "equals": "TODO"},
+   "filter": {"column": "DOCTYPE", "equals": "PV"},
    "verify": true
   },
   "paymentvoucher_sdsdocdetail": {
@@ -910,7 +912,7 @@
    "kind": "header",
    "marker": "LASTMODIFIED",
    "date_column": "docdate",
-   "filter": {"column": "DOCTYPE", "equals": "TODO"},
+   "filter": {"column": "DOCTYPE", "equals": "OR"},
    "verify": true
   },
   "receiptvoucher_sdsdocdetail": {
@@ -968,11 +970,280 @@
    },
    "marker": null,
    "resolve": {
+    "changed": {"const": "false"},
     "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true},
     "companyitemcode": {"carry": true, "verify": true},
     "sdsserialnumber": {"carry": true, "verify": true},
     "unitcost": {"carry": true, "verify": true}
    },
+   "verify": true
+  },
+  "customerpayment": {
+   "firebird_table": "AR_PM",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "customerpayment_sdsknockoff": {
+   "api_only": true,
+   "kind": "line",
+   "parent": {"table": "customerpayment"}
+  },
+  "customerrefund": {
+   "firebird_table": "AR_CF",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "customerrefund_sdsknockoff": {
+   "api_only": true,
+   "kind": "line",
+   "parent": {"table": "customerrefund"}
+  },
+  "supplierpayment": {
+   "firebird_table": "AP_SP",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "supplierpayment_sdsknockoff": {
+   "api_only": true,
+   "kind": "line",
+   "parent": {"table": "supplierpayment"}
+  },
+  "supplierrefund": {
+   "firebird_table": "AP_SF",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "supplierrefund_sdsknockoff": {
+   "api_only": true,
+   "kind": "line",
+   "parent": {"table": "supplierrefund"}
+  },
+  "suppliercreditnote": {
+   "firebird_table": "AP_SC",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "suppliercreditnote_sdsdocdetail": {
+   "firebird_table": "AP_SCDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "suppliercreditnote",
+    "column": "dockey"
+   },
+   "marker": null,
+   "resolve": {
+    "amountwithtax": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": true}, "verify": true}
+   },
+   "verify": true
+  },
+  "suppliercreditnote_sdsknockoff": {
+   "api_only": true,
+   "kind": "line",
+   "parent": {"table": "suppliercreditnote"}
+  },
+  "assembly": {
+   "firebird_table": "ST_AS",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "assembly_sdsdocdetail": {
+   "firebird_table": "ST_ASDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "assembly",
+    "column": "dockey"
+   },
+   "marker": null,
+   "resolve": {
+    "sdsserialnumber": {"carry": true, "verify": true}
+   },
+   "verify": true
+  },
+  "assembly_sdsserialnomaster": {
+   "api_only": true,
+   "kind": "line",
+   "parent": {"table": "assembly"}
+  },
+  "disassembly": {
+   "firebird_table": "ST_DS",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "date_column": "docdate",
+   "verify": true
+  },
+  "disassembly_sdsdocdetail": {
+   "firebird_table": "ST_DSDTL",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "disassembly",
+    "column": "dockey"
+   },
+   "marker": null,
+   "resolve": {
+    "sdsserialnumber": {"carry": true, "verify": true}
+   },
+   "verify": true
+  },
+  "disassembly_sdsserialnomaster": {
+   "api_only": true,
+   "kind": "line",
+   "parent": {"table": "disassembly"}
+  },
+  "stockitem": {
+   "firebird_table": "ST_ITEM",
+   "key": "dockey",
+   "kind": "header",
+   "marker": "LASTMODIFIED",
+   "verify": true
+  },
+  "stockitem_sdsuom": {
+   "firebird_table": "ST_ITEM_UOM",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "stockitem",
+    "column": "code",
+    "header_column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "stockitem_sdsopeningbalance": {
+   "firebird_table": "ST_ITEM_OB",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "stockitem",
+    "column": "itemcode",
+    "header_column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "stockitem_sdscustomerprice": {
+   "firebird_table": "ST_ITEM_PRICE",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "stockitem",
+    "column": "code",
+    "header_column": "code"
+   },
+   "marker": null,
+   "filter": {"column": "TAGTYPE", "equals": "C"},
+   "verify": true
+  },
+  "stockitem_sdssupplierprice": {
+   "firebird_table": "ST_ITEM_PRICE",
+   "key": "dtlkey",
+   "kind": "line",
+   "parent": {
+    "table": "stockitem",
+    "column": "code",
+    "header_column": "code"
+   },
+   "marker": null,
+   "filter": {"column": "TAGTYPE", "equals": "S"},
+   "verify": true
+  },
+  "stockitem_sdscategory": {
+   "firebird_table": "ST_ITEM_CATEGORY",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "stockitem",
+    "column": "code",
+    "header_column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "stockitem_sdsbom": {
+   "firebird_table": "ST_ITEM_BOM",
+   "key": "autokey",
+   "kind": "line",
+   "parent": {
+    "table": "stockitem",
+    "column": "code",
+    "header_column": "code"
+   },
+   "marker": null,
+   "resolve": {
+    "isdefault": {"carry": true, "verify": true},
+    "refcost": {"carry": true, "verify": true}
+   },
+   "verify": true
+  },
+  "stockitem_sdsaltstockitem": {
+   "firebird_table": "ST_ITEM_ALT",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "stockitem",
+    "column": "code",
+    "header_column": "code"
+   },
+   "marker": null,
+   "verify": true
+  },
+  "stockitem_sdscustomeritem": {
+   "firebird_table": "ST_ITEM_COMPANY",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "stockitem",
+    "column": "code",
+    "header_column": "code"
+   },
+   "marker": null,
+   "filter": {"column": "CTYPE", "equals": "C"},
+   "verify": true
+  },
+  "stockitem_sdssupplieritem": {
+   "firebird_table": "ST_ITEM_COMPANY",
+   "key": null,
+   "kind": "line",
+   "parent": {
+    "table": "stockitem",
+    "column": "code",
+    "header_column": "code"
+   },
+   "marker": null,
+   "filter": {"column": "CTYPE", "equals": "S"},
+   "verify": true
+  },
+  "stockitem_sdsbarcode": {
+   "firebird_table": "ST_ITEM_BARCODE",
+   "key": "autokey",
+   "kind": "line",
+   "parent": {
+    "table": "stockitem",
+    "column": "code",
+    "header_column": "code"
+   },
+   "marker": null,
    "verify": true
   }
  }

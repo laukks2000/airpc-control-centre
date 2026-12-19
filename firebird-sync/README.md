@@ -184,9 +184,18 @@ listed in `drop`) and two equal filters. The placeholder value `TODO` is accepte
 full-load gate and by the source itself, until the real value is set. A line table is read through its parent's keys, so it needs no filter of its own
 when its header has one. `fb_discover.py --distinct GL_CB.DOCTYPE` shows the values (see below).
 
+**`"api_only": true`** (a line table entry `{"api_only": true, "kind": "line", "parent": {"table": "<its header>"}}`, no Firebird table): the line table
+stays on the API sync, like `--skip-lines` but in the map and always: not read, not written, not part of the header's row hash, its file untouched.
+It exists so that the header may load (a header's line tables must all be in the map). Seeded for the `*_sdsknockoff` lines of the mapped
+headers and for `assembly_sdsserialnomaster` and `disassembly_sdsserialnomaster`. `compare_full` skips it.
+
+**`parent.header_column`** (a line table): `"parent": {"table": "stockitem", "column": "code", "header_column": "code"}` joins the line's `code` to the
+header's `code` instead of to its key, so a stock item (key `dockey`) keeps its own key and its lines are read by the item codes.
+
 **`fb_discover.py`:** read-only, metadata only (RDB$RELATIONS, RDB$RELATION_FIELDS: names, no rows). For each endpoint (and line table) the map
 lacks, it scores the Firebird tables by shared column names, prints the top 3, writes `dba_request/discovered.csv` and a `GRANT SELECT ... TO
 AIRPC_READ;` block (candidates of 60% or more, then `COMMIT;`). System, `SY_*`, `REG*`, `USERS_RIGHT` and already mapped tables are left out.
+`--columns TABLE[,..]` instead prints every column name and type of those tables (metadata only). The T_01_* report caches are never candidates; the top 5 are shown.
 `--distinct TABLE.COLUMN[,..]` instead prints the values of those columns and how often each occurs (`GROUP BY`, 50 at most), never from a left-out table.
 
 **A table with no marker** (`"marker": null` in the map; a line table follows its header's) cannot prove an edit. New and deleted still work by key.

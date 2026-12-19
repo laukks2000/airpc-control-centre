@@ -459,6 +459,9 @@ def run(a, storage, say=print):
             out[name] = ["not a mapped table"]
             say(f"{name}: not a mapped table: skipped")
             continue
+        if tmap[name].get("api_only"):  # a Firebird run never touches it: nothing to compare
+            say(f"{name}: api_only in the map (stays on the API sync): not compared\n")
+            continue
         api, trial = readonly_io.read_table(storage, a.api, name), readonly_io.read_table(storage, a.trial, name)
         if api is None or trial is None:
             out[name] = [f"no file {a.api if api is None else a.trial}/{name}.parquet"]

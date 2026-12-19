@@ -65,14 +65,14 @@ def table(name, cols):
 
 
 def main():
-    ep = CAT["customerpayment"]
+    ep = CAT["customercreditnote"]
     assert ep["table"] not in MAP
     cols = [c["name"] for c in ep["columns"]]
     line = next(iter(ep["children"].values()))
     lcols = [c["name"] for c in line["columns"]]
     third = cols[: len(cols) // 3]
     meta = (table("AR_PAYMENT", cols) + table("AR_PAYMENT_OLD", cols[:-3]) + table("AR_PMT_X", cols[: len(cols) // 2])
-            + table("AR_NOISE", third) + table("AR_PAYDTL", lcols)
+            + table("AR_NOISE", third) + table("AR_X1", cols[:5]) + table("AR_X2", cols[:4]) + table("AR_PAYDTL", lcols) + table("T_01_ABCDEF", cols)
             + table("SY_AUDIT", cols) + table("REGUSER", cols) + table("USERS_RIGHT", cols) + table("MON$STATEMENTS", cols)
             + table("RDB$FIELDS", cols) + table("SEC$USERS", cols) + table("SL_SO", cols)  # left out; SL_SO is mapped already
             + [("AR_PAYMENT", c.upper()) for c in cols[:2]])  # a repeated pair counts once
@@ -94,12 +94,14 @@ def main():
         assert all(s.lstrip().upper().startswith("SELECT") for s in sql_log)
 
         mine = [r for r in rows if r["endpoint_or_line_table"] == ep["table"]]
-        assert [r["firebird_table"] for r in mine] == ["AR_PAYMENT", "AR_PAYMENT_OLD", "AR_PMT_X"], mine  # best first, top 3
-        assert [int(r["overlap"]) for r in mine] == [len(cols), len(cols) - 3, len(cols) // 2]
-        assert [int(r["percent"]) for r in mine] == [100, round(100 * (len(cols) - 3) / len(cols)), round(100 * (len(cols) // 2) / len(cols))]
+        assert [r["firebird_table"] for r in mine] == ["AR_PAYMENT", "AR_PAYMENT_OLD", "AR_PMT_X", "AR_NOISE", "AR_X1"], mine  # best first, top 5; AR_X2 is sixth
+        assert [int(r["overlap"]) for r in mine] == [len(cols), len(cols) - 3, len(cols) // 2, len(cols) // 3, 5]
+        assert [int(r["percent"]) for r in mine][:3] == [100, round(100 * (len(cols) - 3) / len(cols)), round(100 * (len(cols) // 2) / len(cols))]
+        assert "T_01_ABCDEF" not in text and "AR_X2" not in text, "report caches are never candidates; the sixth is not shown"
         assert mine[0]["api_columns_without_match"] == "" and mine[1]["api_columns_without_match"].split() == sorted(cols[-3:])
         assert f"{ep['table']} (document, {len(cols)} API columns): AR_PAYMENT {len(cols)}/{len(cols)} = 100%" in text
         assert any(r["endpoint_or_line_table"] == line["table"] and r["firebird_table"] == "AR_PAYDTL" and r["kind"] == "line" for r in rows)
+        assert not any(r["firebird_table"].startswith("T_01_") for r in rows)
         bad = {"SY_AUDIT", "REGUSER", "USERS_RIGHT", "MON$STATEMENTS", "RDB$FIELDS", "SEC$USERS", "SL_SO"}
         assert not bad & {r["firebird_table"] for r in rows} and not any(b in text for b in bad - {"SL_SO"}), "left-out tables never appear"
         assert "SL_SO" not in text, "an already mapped table is not offered again"
@@ -121,6 +123,39 @@ def main():
             raise AssertionError("ran without allowLiveRead")
         except SystemExit as e:
             assert "allowLiveRead is not true" in str(e) and sql_log == []
+    # --columns: the names and types of the columns (metadata only), the same refusals as --distinct
+    class ColCursor(Cursor):
+        def execute(self, sql, params=()):
+            if "RDB$FIELD_SOURCE" in sql:
+                self.log.append(sql)
+                self.rows = {"AR_CN": [("DOCKEY", 16, 0, 18, 0, None), ("DOCNO", 14, 0, None, 0, 20), ("DOCAMT", 16, 1, 18, -2, None), ("NOTE", 261, 1, None, 0, None),
+                                       ("DOCDATE", 12, None, None, 0, None), ("CODE", 37, 0, None, 0, 10)]}.get(params[0], [])
+                self.params = params
+            else:
+                super().execute(sql, params)
+
+    def columns(*args, allow=True):
+        log, out = [], io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "site.json")
+            json.dump({"firebirdHost": "h", "firebirdDatabase": DB, "readerUser": "PROBE_READER", "storageAccount": "x", "storageContainer": "y", "allowLiveRead": allow}, open(cfg, "w"))
+            with contextlib.redirect_stdout(out):
+                try:
+                    code = fb_discover.main(["--config", cfg, "--columns", *args], opener=lambda: (Con(ColCursor(log, [])), "tpb"))
+                except SystemExit as e:
+                    code = e.code
+        return code, out.getvalue(), [q for q in log if "RDB$GET_CONTEXT" not in q]
+
+    code, text, reads = columns("ar_cn, AR_NOPE")
+    assert code == 0 and len(reads) == 2 and all(q.lstrip().startswith("SELECT") and "RDB$RELATION_FIELDS" in q and "?" in q for q in reads), reads
+    assert text == ("AR_CN: 6 columns\n   DOCKEY BIGINT\n   DOCNO CHAR(20)\n   DOCAMT NUMERIC(18,2)\n   NOTE BLOB SUB_TYPE 1\n   DOCDATE DATE\n   CODE VARCHAR(10)\n"
+                    "AR_NOPE: no such table, or no column visible\n"), text
+    for bad in ("SY_USER", "REGUSER", "USERS_RIGHT", "RDB$FIELDS", "MON$STATEMENTS", "SEC$USERS", "AR CN", "AR_CN,SY_TOKEN", "AR_CN;DROP"):
+        code, text, reads = columns(bad)
+        assert isinstance(code, str) and code.startswith("--columns:") and reads == [], (bad, code)
+    code, text, reads = columns("AR_CN", allow=False)
+    assert isinstance(code, str) and "allowLiveRead is not true" in code and reads == []
+
     # --distinct: one grouped SELECT per TABLE.COLUMN, 50 at most, never a table that is left out
     def distinct(*args, allow=True, groups=None):
         log, out = [], io.StringIO()
@@ -148,7 +183,7 @@ def main():
     code, text, reads = distinct("GL_CB.DOCTYPE", allow=False)
     assert isinstance(code, str) and "allowLiveRead is not true" in code and reads == []
     assert fb_discover.left_out("sy_user") and not fb_discover.left_out("AR_PAYMENT")
-    print("fb_discover tests OK: metadata query only, top 3 by overlap, left-out and mapped tables never offered, GRANT >= 60% then COMMIT, allowLiveRead required")
+    print("fb_discover tests OK: metadata query only, top 5 by overlap, T_01_* and --columns, left-out and mapped tables never offered, GRANT >= 60% then COMMIT, allowLiveRead required")
 
 
 if __name__ == "__main__":

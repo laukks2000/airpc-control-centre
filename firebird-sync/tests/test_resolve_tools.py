@@ -428,8 +428,8 @@ def check_const_rule():
     six = ("salesorder", "salesinvoice", "deliveryorder", "purchaseorder", "purchaseinvoice", "goodsreceived")
     ten = ("cashsales", "customerinvoice", "customerdebitnote", "salesdebitnote", "salescreditnote", "salescancellednote",
            "purchasecancellednote", "purchasereturned", "stockadjustment", "stockissue")  # batch 2
-    assert consts == sorted(f"{n}_sdsdocdetail" for n in (*six, *ten, "journalentry")), consts
-    assert all(MAP[f"{n}_sdsdocdetail"]["resolve"]["changed"]["const"] == "false" for n in (*ten, "journalentry"))
+    assert consts == sorted(f"{n}_sdsdocdetail" for n in (*six, *ten, "journalentry", "supplierinvoice", "stocktransfer")), consts
+    assert all(MAP[f"{n}_sdsdocdetail"]["resolve"]["changed"]["const"] == "false" for n in (*ten, "journalentry", "supplierinvoice", "stocktransfer"))
     assert MAP["salesorder"]["resolve"]["changed"]["kind"] == "drop"
     nz = {n: MAP[f"{n}_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"].get("null_if_zero", False)
           for n in ("salesorder", "salesinvoice", "purchaseorder", "purchaseinvoice", "deliveryorder", "goodsreceived")}
@@ -898,7 +898,7 @@ def check_customer_and_null_evidence():
     four = {n for n, e in MAP.items() if e["trim_trailing_spaces"] is False}
     assert {"customer", "customer_sdsbranch"} <= four and MAP["customer_sdscreditcontrol"]["trim_trailing_spaces"] is True
     assert MAP["customer"]["marker_blind_columns"] == ["outstanding"]
-    assert sorted(n for n, e in MAP.items() if e.get("marker_blind_columns")) == ["customer", "customerinvoice", "salescreditnote", "supplier"]
+    assert sorted(n for n, e in MAP.items() if e.get("marker_blind_columns")) == ["customer", "customerinvoice", "salescreditnote", "supplier", "supplierinvoice"]
 
     # strings of customer and its branch lines are exact; the credit-control lines (their own setting) are trimmed and still meet their customer
     t = fs.Table("customer", CAT, MAP, fs.DEFAULTS)
@@ -1092,16 +1092,19 @@ def check_filters_and_new_endpoints():
         assert (h["firebird_table"], h["key"], h["kind"], h["marker"], h["verify"]) == (fb, "dockey", "header", "LASTMODIFIED", True), ep
         assert (ln["firebird_table"], ln["key"], ln["kind"], ln["parent"], ln["marker"], ln["verify"]) == (
             lines[ep], "dtlkey", "line", {"table": ep, "column": "dockey"}, None, True), ep
-        assert "changed" not in ln["resolve"], "the API has no `changed` column on these lines"
+        assert ("changed" in ln["resolve"]) == (ep in ("supplierinvoice", "stocktransfer")), ep
     rules = {n: {c: r["kind"] for c, r in MAP[f"{n}_sdsdocdetail"]["resolve"].items()} for n in new}
-    assert rules == {"supplierinvoice": {"amountwithtax": "derive"}, "supplierdebitnote": {"amountwithtax": "derive"}, "paymentvoucher": {"amountwithtax": "derive"},
+    assert rules == {"supplierinvoice": {"changed": "const", "amountwithtax": "derive"}, "supplierdebitnote": {"amountwithtax": "derive"}, "paymentvoucher": {"amountwithtax": "derive"},
                      "receiptvoucher": {"amountwithtax": "derive"}, "stockreceived": {"sdsserialnumber": "carry", "unitcost": "carry"},
-                     "stocktransfer": {"amountwithtax": "derive", "companyitemcode": "carry", "sdsserialnumber": "carry", "unitcost": "carry"}}, rules
+                     "stocktransfer": {"changed": "const", "amountwithtax": "derive", "companyitemcode": "carry", "sdsserialnumber": "carry", "unitcost": "carry"}}, rules
+    assert MAP["supplierinvoice"]["marker_blind_columns"] == ["paymentamt"]
     assert MAP["paymentvoucher_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"] == {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": True}
-    for ep in ("paymentvoucher", "receiptvoucher"):
-        assert MAP[ep]["filter"] == {"column": "DOCTYPE", "equals": "TODO"} and fb_map.filter_todo(MAP[ep])
+    for ep, v in (("paymentvoucher", "PV"), ("receiptvoucher", "OR")):
+        assert MAP[ep]["filter"] == {"column": "DOCTYPE", "equals": v}
         assert MAP[f"{ep}_sdsdocdetail"]["filter"] is None, "its lines are read through the filtered headers' keys"
-    assert [n for n, e in MAP.items() if fb_map.filter_todo(e)] == ["paymentvoucher", "receiptvoucher"]
+    assert [n for n, e in MAP.items() if fb_map.filter_todo(e)] == [], "no TODO filter is left in the real map"
+    todo = T.custom_map(lambda t: [t[x].update(filter={"column": "DOCTYPE", "equals": "TODO"}) for x in ("paymentvoucher", "receiptvoucher")])
+    assert [n for n, e in todo.items() if fb_map.filter_todo(e)] == ["paymentvoucher", "receiptvoucher"]
 
     # the loader: shapes, the column must be a column of the table, a shared Firebird table needs a filter, equal real filters are refused
     def bad(edit, why):
@@ -1158,7 +1161,7 @@ def check_filters_and_new_endpoints():
     assert not any(evil in q or "R1" in q for q, _ in reads), "values are parameters, never SQL text"
     for tbl in ("paymentvoucher", "receiptvoucher"):  # TODO is refused at the source too
         try:
-            fb_source.Session(Rec()).header_page(MAP[tbl], None, 5)
+            fb_source.Session(Rec()).header_page(todo[tbl], None, 5)
         except fb_source.Stop as ex:
             assert "still TODO" in str(ex)
         else:
@@ -1179,7 +1182,7 @@ def check_filters_and_new_endpoints():
     assert w.run("incremental")["upserts"] == 1
 
     # the gate and --check-map refuse a TODO filter
-    why = fb_map.gate(MAP, {"paymentvoucher": fb_map.report_one(MAP["paymentvoucher"], [c.upper() for c in MAP["paymentvoucher"]["erp_columns"]])}, ["paymentvoucher"], set())
+    why = fb_map.gate(todo, {"paymentvoucher": fb_map.report_one(todo["paymentvoucher"], [c.upper() for c in todo["paymentvoucher"]["erp_columns"]])}, ["paymentvoucher"], set())
     assert any("filter value is still TODO" in x for x in why), why
     assert not any("TODO" in x for x in fb_map.gate(ok, {"paymentvoucher": fb_map.report_one(ok["paymentvoucher"], [c.upper() for c in ok["paymentvoucher"]["erp_columns"]])}, ["paymentvoucher"], set())), "set: no TODO reason"
     wf = T.World()
@@ -1187,7 +1190,7 @@ def check_filters_and_new_endpoints():
     ns = argparse.Namespace(command="full", tables="paymentvoucher", accept_missing="paymentvoucher", keep_dropped=False, skip_lines="")
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        code = T.fs.command(ns, wf.cfg, CAT, MAP, wf.src, wf.st)
+        code = T.fs.command(ns, wf.cfg, CAT, todo, wf.src, wf.st)
     assert code == 2 and "paymentvoucher: the filter value is still TODO" in out.getvalue() and not wf.st.exists("erp_raw/paymentvoucher.parquet"), out.getvalue()
 
     def check_map(tmap_edit):
@@ -1203,12 +1206,130 @@ def check_filters_and_new_endpoints():
             c = T.fs.main(["--check-map", "--config", cfgp])
         return c, o.getvalue()
 
-    code, text = check_map(None)
+    code, text = check_map(lambda t: [t[x].update(filter={"column": "DOCTYPE", "equals": "TODO"}) for x in ("paymentvoucher", "receiptvoucher")])
     assert code == 2 and "REFUSED: the row filter of 2 tables still says TODO" in text and "paymentvoucher: GL_CB where DOCTYPE = TODO" in text, text
     assert "python fb_discover.py --config site.json --distinct GL_CB.DOCTYPE" in text, text
-    code, text = check_map(lambda t: (t["paymentvoucher"].update(filter={"column": "DOCTYPE", "equals": "PV"}), t["receiptvoucher"].update(filter={"column": "DOCTYPE", "equals": "RV"})))
+    code, text = check_map(None)
     assert code == 0 and "REFUSED" not in text, text
     print("filters OK: parameterised WHERE on every read, TODO refused by check-map, the gate and the source, shared tables need a filter; six new endpoints mapped")
+
+
+# ---------------------------------------------------------------- 17. api_only line tables, parent.header_column (stockitem), the second batch of endpoints
+def check_api_only_and_stockitem():
+    import contextlib
+    import io
+
+    # the real map
+    api = sorted(n for n, e in MAP.items() if e.get("api_only"))
+    assert api == ["assembly_sdsserialnomaster", "customerpayment_sdsknockoff", "customerrefund_sdsknockoff", "disassembly_sdsserialnomaster",
+                   "suppliercreditnote_sdsknockoff", "supplierpayment_sdsknockoff", "supplierrefund_sdsknockoff"], api
+    assert all(MAP[n]["firebird_table"] is None and MAP[n]["resolve"] == {} and MAP[n]["kind"] == "line" and not MAP[n]["verify"] for n in api)
+    assert "customercreditnote_sdsknockoff" not in MAP, "its header is not mapped yet"
+    for ep, fb in (("customerpayment", "AR_PM"), ("customerrefund", "AR_CF"), ("supplierpayment", "AP_SP"), ("supplierrefund", "AP_SF"), ("suppliercreditnote", "AP_SC"),
+                   ("assembly", "ST_AS"), ("disassembly", "ST_DS"), ("stockitem", "ST_ITEM")):
+        e = MAP[ep]
+        assert (e["firebird_table"], e["key"], e["kind"], e["marker"], e["verify"]) == (fb, "dockey", "header", "LASTMODIFIED", True), ep
+    assert MAP["suppliercreditnote_sdsdocdetail"]["firebird_table"] == "AP_SCDTL" and MAP["suppliercreditnote_sdsdocdetail"]["resolve"]["amountwithtax"]["derive"] == {
+        "op": "add", "args": ["amount", "taxamt"], "null_if_zero": True}
+    for ln in ("assembly_sdsdocdetail", "disassembly_sdsdocdetail"):
+        assert MAP[ln]["resolve"]["sdsserialnumber"]["kind"] == "carry" and MAP[ln]["firebird_table"] == ("ST_ASDTL" if ln.startswith("as") else "ST_DSDTL")
+    item = {"sdsuom": "ST_ITEM_UOM", "sdsopeningbalance": "ST_ITEM_OB", "sdscustomerprice": "ST_ITEM_PRICE", "sdssupplierprice": "ST_ITEM_PRICE", "sdscategory": "ST_ITEM_CATEGORY",
+            "sdsbom": "ST_ITEM_BOM", "sdsaltstockitem": "ST_ITEM_ALT", "sdscustomeritem": "ST_ITEM_COMPANY", "sdssupplieritem": "ST_ITEM_COMPANY", "sdsbarcode": "ST_ITEM_BARCODE"}
+    for ch, fb in item.items():
+        e = MAP[f"stockitem_{ch}"]
+        assert e["firebird_table"] == fb and e["parent"]["table"] == "stockitem" and e["parent"]["header_column"] == "code" and e["verify"], ch
+        assert e["parent"]["column"] == ("itemcode" if ch == "sdsopeningbalance" else "code"), ch
+    assert {c: r["kind"] for c, r in MAP["stockitem_sdsbom"]["resolve"].items()} == {"isdefault": "carry", "refcost": "carry"}
+    assert MAP["stockitem_sdsopeningbalance"]["resolve"] == {}, "no line key to carry `total` by: the loader would refuse it"
+    assert [MAP[f"stockitem_{c}"]["filter"] for c in ("sdscustomerprice", "sdssupplierprice", "sdscustomeritem", "sdssupplieritem")] == [
+        {"column": "TAGTYPE", "equals": "C"}, {"column": "TAGTYPE", "equals": "S"}, {"column": "CTYPE", "equals": "C"}, {"column": "CTYPE", "equals": "S"}]
+    assert not [n for n, e in MAP.items() if fb_map.filter_todo(e)]
+
+    # the loader: api_only is exactly {api_only, kind, parent: {table}}; header_column is a column of the header
+    def bad(edit, why):
+        try:
+            T.custom_map(edit)
+        except fb_map.MapError as ex:
+            assert why in str(ex), (why, str(ex))
+        else:
+            raise AssertionError(f"accepted: {why}")
+
+    bad(lambda t: t["customerpayment_sdsknockoff"].update(firebird_table="AR_PMKO"), "api_only must be")
+    bad(lambda t: t["customerpayment_sdsknockoff"].update(api_only=False), "api_only must be")
+    bad(lambda t: t["customerpayment_sdsknockoff"].update(kind="header"), "api_only must be")
+    bad(lambda t: t["customerpayment_sdsknockoff"].update(parent={"table": "customerpayment", "column": "dockey"}), "api_only must be")
+    bad(lambda t: t["customerpayment_sdsknockoff"].update(parent={"table": "customerrefund"}), "parent.table must be the mapped header table of this endpoint")
+    bad(lambda t: t["customerpayment_sdsknockoff"].update(parent={"table": "nope"}), "parent.table must be the mapped header table")
+    bad(lambda t: t.pop("customerpayment_sdsknockoff"), "its line tables ['customerpayment_sdsknockoff'] are not mapped")
+    bad(lambda t: t["stockitem_sdsuom"]["parent"].update(header_column="nope"), "parent.header_column must be a column of the header table")
+    bad(lambda t: t["stockitem_sdsuom"]["parent"].update(header_column="CODE"), "parent.header_column")
+    bad(lambda t: t["stockitem_sdsuom"]["parent"].update(other=1), "parent takes table, column and header_column only")
+
+    # an api_only line table: the header loads, the line table is not read, written or hashed (like --skip-lines), its file stays
+    only = T.custom_map(lambda t: t.update(salesorder_sdsdocdetail={"api_only": True, "kind": "line", "parent": {"table": "salesorder"}}))
+    w = T.World(tmap=only)
+    ec.write_parquet(w.st, "erp_raw/salesorder_sdsdocdetail.parquet", pa.table({"dtlkey": pa.array([999], pa.int64()), "docno": pa.array(["API"])}))
+    before = w.st.read("erp_raw/salesorder_sdsdocdetail.parquet")
+    w.run("full")
+    assert len(w.table()) == 5 and w.st.read("erp_raw/salesorder_sdsdocdetail.parquet") == before, "the API's line file is untouched"
+    assert w.t.api_only == ["salesorder_sdsdocdetail"] and w.t.skipped == [] and not w.t.spec["children"]
+    w.db.execute("UPDATE SL_SODTL SET QTY='99'")  # a line change is not seen by a header-only table
+    w.now += dt.timedelta(minutes=5)
+    assert w.run("reconcile")["upserts"] == 0
+    skipped = T.World()
+    skipped.t = T.fs.Table("salesorder", CAT, MAP, skipped.cfg, {"salesorder_sdsdocdetail"})
+    skipped.run("full")
+    assert {r["docno"]: r["_row_hash"] for r in w.table()} == {r["docno"]: r["_row_hash"] for r in skipped.table()}, "not in the row hash: the same as --skip-lines"
+    w2 = T.World(tmap=only)
+    ns = argparse.Namespace(command="full", tables="salesorder", accept_missing="salesorder", keep_dropped=False, skip_lines="")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert T.fs.command(ns, w2.cfg, CAT, only, w2.src, w2.st) == 0
+    assert "api_only line tables (map flag; stay on the API sync, not read, written or hashed): salesorder_sdsdocdetail" in out.getvalue(), out.getvalue()
+    assert not any("SL_SODTL" in q for q in w2.sql), "the api_only line table was never read, not even its column list"
+    said = []
+    st = ec.LocalStorage(tempfile.mkdtemp())
+    a = argparse.Namespace(map=MAP_PATH, api="erp_raw", trial="erp_raw_trial", tables="customerpayment_sdsknockoff", api_null_ok="")
+    assert compare_full.run(a, st, say=said.append) == {} and any("api_only in the map" in x for x in said), said
+
+    # parent.header_column: a line joins on the header's code, the header keeps its own key (dockey)
+    t = fs.Table("stockitem", CAT, MAP, fs.DEFAULTS)
+    hrows = [{"dockey": 1, "code": "A1  ", "description": "one"}, {"dockey": 2, "code": "B2", "description": "two"}, {"dockey": 3, "code": None, "description": "none"}]
+    lrows = {"sdsuom": [{"code": "A1", "uom": "PCS", "rate": 1}, {"code": "B2  ", "uom": "BOX", "rate": 12}, {"code": "A1  ", "uom": "DZ", "rate": 12}, {"code": "ZZ", "uom": "X", "rate": 1},
+                        {"code": None, "uom": "Y", "rate": 1}],
+             "sdsopeningbalance": [{"dockey": 1, "itemcode": "B2", "qty": 5}, {"dockey": 2, "itemcode": "A1", "qty": 7}]}
+    keys, heads, _, detail = fs.build(t, hrows, lrows, {}, {})
+    assert keys == [1, 2, 3]
+    assert sorted(r["uom"] for r in detail[1]["sdsuom"]) == ["DZ", "PCS"] and [r["uom"] for r in detail[2]["sdsuom"]] == ["BOX"] and detail[3]["sdsuom"] == [], "joined on code, not on dockey"
+    assert [r["qty"] for r in detail[1]["sdsopeningbalance"]] == [7] and [r["qty"] for r in detail[2]["sdsopeningbalance"]] == [5], "itemcode joins to the header's code"
+    assert fs.joins(MAP["stockitem_sdsuom"], hrows, [1, 2, 3]) == ["A1  ", "B2"] and fs.joins(MAP["supplierinvoice_sdsdocdetail"], hrows, [1, 2, 3]) == [1, 2, 3]
+
+    # end to end on the fake Firebird: the lines are read by the item codes, the shared tables by their filter
+    w = T.World()
+    w.db.executescript("""
+        CREATE TABLE ST_ITEM (DOCKEY INTEGER, CODE TEXT, DESCRIPTION TEXT, LASTMODIFIED INTEGER);
+        CREATE TABLE ST_ITEM_UOM (CODE TEXT, UOM TEXT, RATE TEXT);
+        CREATE TABLE ST_ITEM_OB (DOCKEY INTEGER, ITEMCODE TEXT, QTY TEXT);
+        CREATE TABLE ST_ITEM_PRICE (DTLKEY INTEGER, CODE TEXT, TAGTYPE TEXT, PRICETAG TEXT);
+        CREATE TABLE ST_ITEM_CATEGORY (CODE TEXT, CATEGORY TEXT);
+        CREATE TABLE ST_ITEM_BOM (AUTOKEY INTEGER, CODE TEXT, SUBCODE TEXT);
+        CREATE TABLE ST_ITEM_ALT (CODE TEXT, ALTCODE TEXT);
+        CREATE TABLE ST_ITEM_COMPANY (CODE TEXT, COMPANY TEXT, CTYPE TEXT, DESCRIPTION TEXT);
+        CREATE TABLE ST_ITEM_BARCODE (AUTOKEY INTEGER, BARCODE TEXT, CODE TEXT, UOM TEXT);
+        INSERT INTO ST_ITEM_UOM VALUES ('I1', 'PCS', '1'), ('I2', 'BOX', '12');
+        INSERT INTO ST_ITEM_OB VALUES (101, 'I1', '5');
+        INSERT INTO ST_ITEM_PRICE VALUES (1, 'I1', 'C', '10'), (2, 'I1', 'S', '7'), (3, 'I2', 'S', '8');
+        INSERT INTO ST_ITEM_COMPANY VALUES ('I1', 'ACME', 'C', 'a'), ('I2', 'VEND', 'S', 'b'), ('I2', 'ZZ', 'X', 'c');""")
+    for k, code in ((1, "I1"), (2, "I2")):
+        w.db.execute("INSERT INTO ST_ITEM VALUES (?,?,?,?)", (k * 1000, code, f"item {code}", w.u - 100 - k))
+    w.t = fs.Table("stockitem", CAT, w.map, w.cfg)
+    fs.run_full(w.t, w.src, w.st, w.cfg, w.ecfg)
+    assert sorted(r["code"] for r in w.table("stockitem")) == ["I1", "I2"] and sorted(r["dockey"] for r in w.table("stockitem")) == [1000, 2000]
+    assert sorted((r["code"], r["uom"]) for r in w.table("stockitem_sdsuom")) == [("I1", "PCS"), ("I2", "BOX")]
+    assert [(r["itemcode"], r["_parent_key"]) for r in w.table("stockitem_sdsopeningbalance")] == [("I1", 1000)], "the line's _parent_key is the header's own key"
+    assert [r["dtlkey"] for r in w.table("stockitem_sdscustomerprice")] == [1] and sorted(r["dtlkey"] for r in w.table("stockitem_sdssupplierprice")) == [2, 3]
+    assert [r["company"] for r in w.table("stockitem_sdscustomeritem")] == ["ACME"] and [r["company"] for r in w.table("stockitem_sdssupplieritem")] == ["VEND"]
+    print("api_only OK: seven line tables stay on the API (not read, written or hashed, file untouched); header_column joins a stock item's lines by code; filters split the shared tables")
 
 
 if __name__ == "__main__":
@@ -1231,4 +1352,5 @@ if __name__ == "__main__":
     check_journal_guess()
     check_keyless_and_supplier()
     check_filters_and_new_endpoints()
+    check_api_only_and_stockitem()
     print("\nresolve tools tests OK")

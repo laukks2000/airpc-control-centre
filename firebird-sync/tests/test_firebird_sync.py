@@ -194,7 +194,7 @@ def check_map():
             raise SystemExit(f"a map with {name} was accepted")
         except fb_map.MapError:
             pass
-    assert not [t for t in MAP if fb_map.forbidden(MAP[t]["firebird_table"])]
+    assert not [t for t in MAP if MAP[t]["firebird_table"] and fb_map.forbidden(MAP[t]["firebird_table"])]
     assert MAP["salesorder"]["marker"] == "LASTMODIFIED" and MAP["salesorder_sdsdocdetail"]["parent"]["column"] == "dockey"
     print("map OK: SY_USER, REGUSER, SY_ tables and a header without its lines are rejected")
 
@@ -421,7 +421,7 @@ def check_resolve_rules():
     assert res["derive"].get("null_if_zero") and not res["verify"], "verified on salesorder: no verify flag"
     others = [t for t, e in MAP.items() if t != "salesorder_sdsdocdetail" and "amountwithtax" in e["resolve"]]
     done = {"salesquotation_sdsdocdetail", "purchasedebitnote_sdsdocdetail", "purchaserequest_sdsdocdetail"}  # passed compare_full: flag removed
-    assert len(others) == 24 and {t for t in others if not MAP[t]["resolve"]["amountwithtax"]["verify"]} == done, "the other 21 stay to be verified (16 older + 5 new endpoints)"
+    assert len(others) == 25 and {t for t in others if not MAP[t]["resolve"]["amountwithtax"]["verify"]} == done, "the other 22 stay to be verified (16 older + 6 new endpoints)"
     # bad rules are refused when the map loads
     bads = {"null_if_zero on a concat": {"derive": {"op": "concat", "args": ["amount", "taxamt"], "null_if_zero": True}},
             "null_if_zero not a bool": {"derive": {"op": "add", "args": ["amount", "taxamt"], "null_if_zero": "yes"}},
@@ -611,7 +611,7 @@ def check_command():
     inc = argparse.Namespace(command="incremental", tables="whtax", accept_missing="", keep_dropped=False, allow_verify=True)
     assert fs.command(inc, {**w.cfg, "erpRawPath": "erp_raw_scratch"}, CAT, MAP, w.src, w.st) == 2, "--allow-verify is for full only"
     try:
-        fs.command(ns("full", tables="stockitem"), w.cfg, CAT, MAP, w.src, w.st)
+        fs.command(ns("full", tables="customercreditnote"), w.cfg, CAT, MAP, w.src, w.st)
         raise SystemExit("an unmapped table was accepted")
     except SystemExit as e:
         assert "Not in the map" in str(e)

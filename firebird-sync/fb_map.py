@@ -103,6 +103,16 @@ def load_map(path, catalog):
 
         if name not in known:
             bad("not an erp_raw table in erp_catalog.json")
+        if "api_only" in e:  # a line table that stays on the API sync: not read, written or hashed; it only lets its header load
+            par = e.get("parent")
+            if e["api_only"] is not True or set(e) != {"api_only", "kind", "parent"} or e["kind"] != "line" or not isinstance(par, dict) or set(par) != {"table"}:
+                bad('api_only must be {"api_only": true, "kind": "line", "parent": {"table": <its header>}} and nothing else')
+            if par["table"] not in tables or tables[par["table"]].get("kind") == "line" or known[par["table"]][0] != known[name][0]:
+                bad("api_only: parent.table must be the mapped header table of this endpoint")
+            out[name] = {**e, "firebird_table": None, "key": None, "marker": None, "api_only": True, "verify": False, "resolve": {}, "drop": [], "renames": {}, "filter": None,
+                         "trim_trailing_spaces": True, "endpoint": known[name][0], "erp_columns": known[name][1], "hidden": frozenset(), "unwritten": frozenset(),
+                         "parent": {"table": par["table"], "column": None}}
+            continue
         fb = e.get("firebird_table", "")
         if not IDENT.fullmatch(fb):
             bad(f"firebird_table {fb!r} is not a plain upper-case Firebird name")
@@ -128,6 +138,11 @@ def load_map(path, catalog):
                 bad("a line table needs parent.table: a mapped header table")
             if known[p["table"]][0] != endpoint or not LOWER.fullmatch(p.get("column", "")):
                 bad("parent.table is not this table's header, or parent.column is not a column name")
+            hc = p.get("header_column")
+            if hc is not None and not (isinstance(hc, str) and LOWER.fullmatch(hc) and hc in known[p["table"]][1]):
+                bad("parent.header_column must be a column of the header table (the line's parent.column is joined to it)")
+            if set(p) - {"table", "column", "header_column"}:
+                bad("parent takes table, column and header_column only")
             if e.get("marker"):
                 bad("a line table has no marker: its lines are re-read with their header")
         else:

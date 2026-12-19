@@ -179,7 +179,9 @@ class Table:
         """`skip` = line tables (erp_raw names) left out of this run: dropped from the spec, so they are not read, written or hashed."""
         full = catalog[endpoint]
         self.endpoint = endpoint
-        self.spec = {**full, "children": {cn: c for cn, c in full["children"].items() if c["table"] not in skip}}
+        self.api_only = [c["table"] for c in full["children"].values() if tmap[c["table"]].get("api_only")]  # map flag: left out like a skipped one, always
+        gone = set(skip) | set(self.api_only)
+        self.spec = {**full, "children": {cn: c for cn, c in full["children"].items() if c["table"] not in gone}}
         self.skipped = [c["table"] for c in full["children"].values() if c["table"] in skip]
         self.name, self.key = self.spec["table"], self.spec["key"]
         self.head = tmap[self.name]
@@ -195,13 +197,19 @@ class Table:
                          for c in self.spec["children"].values()}
 
 
+def joins(entry, rows, keys):
+    """The header values a line table is read by: the header keys, or the values of parent.header_column (a stock item's lines link by its code)."""
+    hc = entry["parent"].get("header_column")
+    return keys if not hc else sorted({r[hc] for r in rows if r.get(hc) is not None}, key=str)
+
+
 def read_page(src, t, fetch):
     """Firebird open: one page of headers and ALL their lines, plus the lookups the rules need, in one snapshot.
     Closed before anything goes to Azure."""
     with src.session() as s:
         rows = fetch(s)
         keys = [r[t.key] for r in rows if r.get(t.key) is not None]
-        lines = {cn: s.lines(e, keys) for cn, e in t.lines.items()} if keys else {}
+        lines = {cn: s.lines(e, joins(e, rows, keys)) for cn, e in t.lines.items()} if keys else {}
         lk = {}
         for name, entry, data in [(t.name, t.head, rows)] + [(t.spec["children"][cn]["table"], e, lines.get(cn, [])) for cn, e in t.lines.items()]:
             for col, r in entry["resolve"].items():
@@ -250,14 +258,17 @@ def build(t, rows, lines, lk, bad):
     hcols = visible(t.head, ec.columns_for(rows, t.head_cols, []))
     kids = {}
     link = lambda v: t.norm(v).rstrip(" ") if t.norm is str else t.norm(v)  # a document and its lines meet on the key without CHAR padding, whatever each table keeps
+    hcol = {cn: t.lines[cn]["parent"].get("header_column") for cn in t.spec["children"]}  # None: the line joins on the header's key
+    joiner = {}
     for cn, cs in t.spec["children"].items():
         ccols = visible(t.lines[cn], ec.columns_for(lines.get(cn, []), t.line_cols[cn], []))
         pcol = t.lines[cn]["parent"]["column"]
+        joiner[cn] = link if not hcol[cn] else (lambda v, c=hcol[cn]: str(v).rstrip(" ") if t.types[t.name][c] == "STRING" else int(v))
         for r in lines.get(cn, []):
             row = typed_row(r, ccols, t.off, bad, t.lines[cn]["trim_trailing_spaces"])
             resolve_row(t, cs["table"], t.lines[cn], row, r, lk, bad)
             if row.get(pcol) is not None:
-                kids.setdefault((link(row[pcol]), cn), []).append(row)
+                kids.setdefault((joiner[cn](row[pcol]), cn), []).append(row)
     headers, fresh, detail = {}, {}, {}
     for r in rows:
         h = typed_row(r, hcols, t.off, bad, t.head["trim_trailing_spaces"])
@@ -267,7 +278,8 @@ def build(t, rows, lines, lk, bad):
             continue
         k = t.norm(h[t.key])
         headers[k] = h
-        detail[k] = {cn: kids.get((link(k), cn), []) for cn in t.spec["children"]}
+        detail[k] = {cn: kids.get((joiner[cn](k if not hcol[cn] else h[hcol[cn]]), cn), []) if not hcol[cn] or h.get(hcol[cn]) is not None else []
+                     for cn in t.spec["children"]}
         fresh[k] = row_hash(h, {cn: detail[k][cn] for cn in detail[k]})
     return list(headers), headers, fresh, detail
 
@@ -640,9 +652,9 @@ def pick(tmap, wanted):
     return names
 
 
-def tables_of(catalog, e, skip=()):
-    """The header table of endpoint `e` and its line tables, without the skipped ones."""
-    return [e] + [c["table"] for c in catalog[e]["children"].values() if c["table"] not in skip]
+def tables_of(catalog, e, skip=(), tmap=None):
+    """The header table of endpoint `e` and its line tables, without the skipped ones and (with `tmap`) the api_only ones."""
+    return [e] + [c["table"] for c in catalog[e]["children"].values() if c["table"] not in skip and not (tmap and tmap[c["table"]].get("api_only"))]
 
 
 def skip_lines(a, catalog, tmap):
@@ -672,7 +684,7 @@ def reports_for(src, tmap, names, catalog, skip=()):
     out = {}
     with src.session() as s:
         for e in names:
-            for tb in tables_of(catalog, e, skip):
+            for tb in tables_of(catalog, e, skip, tmap):
                 out[tb] = {**fb_map.report_one(tmap[tb], s.columns(tmap[tb])), "blobs": sorted(s.blob_columns(tmap[tb]))}
     return out
 
@@ -713,6 +725,10 @@ def command(a, cfg, catalog, tmap, src, storage):
     names = pick(tmap, a.tables)
     if skip:
         print(f"skipped line tables (stay on the API sync): {', '.join(sorted(skip))}")
+    if a.command == "full":
+        api = sorted(c["table"] for e in names for c in catalog[e]["children"].values() if tmap[c["table"]].get("api_only"))
+        if api:
+            print(f"api_only line tables (map flag; stay on the API sync, not read, written or hashed): {', '.join(api)}")
     ecfg = {"base_path": cfg["erpRawPath"]}
     if a.command != "full" and a.tables.upper() == "ALL":  # a table waits for its full load: not a failure every tick
         waiting = [e for e in names if not storage.exists(state_path(ecfg, Table(e, catalog, tmap, cfg)))]
@@ -729,7 +745,7 @@ def command(a, cfg, catalog, tmap, src, storage):
             return 2
     if a.command == "full":
         reps = reports_for(src, tmap, names, catalog, skip)  # a skipped line table is not read: no report, no gate
-        tabs = [tb for e in names for tb in tables_of(catalog, e, skip)]
+        tabs = [tb for e in names for tb in tables_of(catalog, e, skip, tmap)]
         accept = {x.strip() for x in a.accept_missing.split(",") if x.strip()}
         accept |= {c["table"] for e in accept if e in catalog for c in catalog[e]["children"].values()}  # its lines too
         why = fb_map.gate(tmap, reps, tabs, accept, allow_verify)
