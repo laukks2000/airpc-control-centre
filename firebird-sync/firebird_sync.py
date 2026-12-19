@@ -175,8 +175,12 @@ def row_hash(head, lines):
 
 
 class Table:
-    def __init__(self, endpoint, catalog, tmap, cfg):
-        self.endpoint, self.spec = endpoint, catalog[endpoint]
+    def __init__(self, endpoint, catalog, tmap, cfg, skip=()):
+        """`skip` = line tables (erp_raw names) left out of this run: dropped from the spec, so they are not read, written or hashed."""
+        full = catalog[endpoint]
+        self.endpoint = endpoint
+        self.spec = {**full, "children": {cn: c for cn, c in full["children"].items() if c["table"] not in skip}}
+        self.skipped = [c["table"] for c in full["children"].values() if c["table"] in skip]
         self.name, self.key = self.spec["table"], self.spec["key"]
         self.head = tmap[self.name]
         self.lines = {cn: tmap[c["table"]] for cn, c in self.spec["children"].items()}
@@ -635,12 +639,39 @@ def pick(tmap, wanted):
     return names
 
 
-def reports_for(src, tmap, names, catalog):
+def tables_of(catalog, e, skip=()):
+    """The header table of endpoint `e` and its line tables, without the skipped ones."""
+    return [e] + [c["table"] for c in catalog[e]["children"].values() if c["table"] not in skip]
+
+
+def skip_lines(a, catalog, tmap):
+    """The line tables named by --skip-lines (a set; empty without the option). Exits with a clear message before anything is read."""
+    raw = [x.strip().lower() for x in (getattr(a, "skip_lines", "") or "").split(",") if x.strip()]
+    if not raw:
+        return set()
+    if a.command != "full":
+        sys.exit("--skip-lines is for `full` only.")
+    asked = {x.strip().lower() for x in a.tables.split(",")}
+    for x in raw:
+        if x in asked:
+            sys.exit(f"--skip-lines {x}: it is named in --tables. A table that is loaded cannot be skipped.")
+    headers = {catalog[e]["table"] for e in pick(tmap, a.tables)}
+    for x in raw:
+        if x not in tmap:
+            sys.exit(f"--skip-lines {x}: not a mapped table.")
+        if tmap[x]["kind"] != "line":
+            sys.exit(f"--skip-lines {x}: not a line table (kind {tmap[x]['kind']}). Only line tables can be skipped.")
+        if tmap[x]["parent"]["table"] not in headers:
+            sys.exit(f"--skip-lines {x}: its header {tmap[x]['parent']['table']} is not among the requested --tables.")
+    return set(raw)
+
+
+def reports_for(src, tmap, names, catalog, skip=()):
     """{table: report} for the header and line tables of `names`. One short connection."""
     out = {}
     with src.session() as s:
         for e in names:
-            for tb in [e] + [c["table"] for c in catalog[e]["children"].values()]:
+            for tb in tables_of(catalog, e, skip):
                 out[tb] = {**fb_map.report_one(tmap[tb], s.columns(tmap[tb])), "blobs": sorted(s.blob_columns(tmap[tb]))}
     return out
 
@@ -677,7 +708,10 @@ def show_traceback(ex):
 
 
 def command(a, cfg, catalog, tmap, src, storage):
+    skip = skip_lines(a, catalog, tmap)
     names = pick(tmap, a.tables)
+    if skip:
+        print(f"skipped line tables (stay on the API sync): {', '.join(sorted(skip))}")
     ecfg = {"base_path": cfg["erpRawPath"]}
     if a.command != "full" and a.tables.upper() == "ALL":  # a table waits for its full load: not a failure every tick
         waiting = [e for e in names if not storage.exists(state_path(ecfg, Table(e, catalog, tmap, cfg)))]
@@ -685,8 +719,8 @@ def command(a, cfg, catalog, tmap, src, storage):
         if waiting:
             print(f"{len(waiting)} tables have no full load yet and are left out: {', '.join(waiting)}\n")
     if a.command == "full":
-        reps = reports_for(src, tmap, names, catalog)
-        tabs = [tb for e in names for tb in [e] + [c["table"] for c in catalog[e]["children"].values()]]
+        reps = reports_for(src, tmap, names, catalog, skip)  # a skipped line table is not read: no report, no gate
+        tabs = [tb for e in names for tb in tables_of(catalog, e, skip)]
         accept = {x.strip() for x in a.accept_missing.split(",") if x.strip()}
         accept |= {c["table"] for e in accept if e in catalog for c in catalog[e]["children"].values()}  # its lines too
         why = fb_map.gate(tmap, reps, tabs, accept)
@@ -700,9 +734,10 @@ def command(a, cfg, catalog, tmap, src, storage):
         for e in tmap.values():  # read AND written as plain extra columns; derive rules read them from the row
             e["drop"], e["hidden"] = [], frozenset()
         print(f"--keep-dropped: the Firebird-only columns are written into {cfg['erpRawPath']}. That folder is not 1:1 with the API.")
-    ts = [Table(e, catalog, tmap, cfg) for e in names]
+    ts = [Table(e, catalog, tmap, cfg, skip) for e in names]
     failed = 0
     if a.command == "full":
+        loaded = []
         for t in ts:
             print(f"-> {t.name} (full) ...", flush=True)
             try:
@@ -718,6 +753,11 @@ def command(a, cfg, catalog, tmap, src, storage):
                 continue
             if r:
                 show(t, "full", r)
+                loaded.append(t)
+        for t in loaded:
+            if t.skipped:
+                print(f"NOTE {t.name}: its row hash covers only the loaded lines and will change once the skipped lines ({', '.join(t.skipped)}) "
+                      f"are included later; its stored rows will then be re-written.")
         return 1 if failed else 0
     if a.command == "compact":
         for t, r in compact_tables(ts, storage, cfg, ecfg):
@@ -757,6 +797,8 @@ def main(argv=None):
     p.add_argument("--tables", default="ALL", help="ALL or a comma list of erp_raw tables")
     p.add_argument("--accept-missing", default="", metavar="TABLES",
                    help="full: tables whose erp_raw columns missing in Firebird (and with no resolve rule) were read in --map-report and accepted")
+    p.add_argument("--skip-lines", default="", metavar="TABLE[,TABLE]",
+                   help="full: line tables (erp_raw names) whose header is in --tables, left out: not read, not written, not in the header's row hash")
     p.add_argument("--keep-dropped", action="store_true",
                    help="full, trial only (erpRawPath must contain 'trial'): also WRITE the Firebird-only columns the map drops, "
                         "so verify_rules.py --inputs can read them. Never for the real erp_raw")

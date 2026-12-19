@@ -806,6 +806,88 @@ def check_trim_trailing_spaces():
     print("trim OK: default trims spaces only; false keeps 'X ' and two spaces on that table (a line table has its own); only account and batch; a non-boolean is refused by --check-map")
 
 
+# ---------------------------------------------------------------- 12. full --skip-lines
+def check_skip_lines():
+    import contextlib
+    import io
+
+    def world(tmap=None):
+        w = T.World(tmap=tmap)
+        w.db.executescript("""
+            CREATE TABLE AR_CUSTOMER (CODE TEXT, COMPANYNAME TEXT, LASTMODIFIED INTEGER);
+            CREATE TABLE AR_CUSTOMERBRANCH (DTLKEY INTEGER, CODE TEXT, BRANCHNAME TEXT, GEOLAT TEXT, GEOLONG TEXT, ROWVER INTEGER);
+            CREATE TABLE AR_CUSTOMERCRCTRL (DTLKEY INTEGER, CODE TEXT, DOCTYPE TEXT);
+            CREATE TABLE AR_CUSTOMERBANKACC (CODE TEXT, BANKNAME TEXT);
+            CREATE TABLE AR_CUSTOMERTARIFF (CODE TEXT, TARIFF TEXT);
+            INSERT INTO AR_CUSTOMER VALUES ('C1', 'One', 1), ('C2', 'Two', 2);
+            INSERT INTO AR_CUSTOMERBRANCH VALUES (1, 'C1', 'HQ', '3.1', '101.5', 1), (2, 'C2', 'KL', '3.2', '101.6', 1);
+            INSERT INTO AR_CUSTOMERCRCTRL VALUES (10, 'C1', 'SO'), (11, 'C2', 'SI');""")
+        return w
+
+    def ns(tables="customer", skip="", command="full"):
+        return argparse.Namespace(command=command, tables=tables, accept_missing="customer", keep_dropped=False, skip_lines=skip)
+
+    def command(w, **k):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = T.fs.command(ns(**k), w.cfg, CAT, w.map, w.src, w.st)
+        return code, out.getvalue()
+
+    assert MAP["customer_sdsbankacc"]["verify"] and MAP["customer_sdstariff"]["verify"] and not MAP["customer_sdsbranch"]["verify"]
+    skip = "customer_sdsbankacc,customer_sdstariff"  # the two verify lines of customer; the other two lines load
+    w = world()
+    code, out = command(w)
+    assert code == 2 and "customer_sdsbankacc: marked verify" in out and not w.st.exists("erp_raw/customer.parquet"), "a verify line that is not skipped still blocks"
+    code, out = command(w, skip="customer_sdsbankacc")
+    assert code == 2 and "customer_sdstariff: marked verify" in out and "customer_sdsbankacc: marked verify" not in out, "only the skipped one is out of the gate"
+    api_files = {f"erp_raw/{n}.parquet": pa.table({"dtlkey": pa.array([999], pa.int64()), "code": pa.array(["OLD"])})
+                 for n in ("customer_sdsbankacc", "customer_sdstariff")}  # the API's files, which must stay
+    for path, t in api_files.items():
+        ec.write_parquet(w.st, path, t)
+    before = {path: w.st.read(path) for path in api_files}
+    w.sql.clear()  # the blocked runs above read the column lists of the tables they checked
+    code, out = command(w, skip=skip)
+    assert code == 0, out
+    assert out.splitlines()[0] == "skipped line tables (stay on the API sync): customer_sdsbankacc, customer_sdstariff", out
+    assert "NOTE customer: its row hash covers only the loaded lines and will change once the skipped lines (customer_sdsbankacc, customer_sdstariff) are included later" in out, out
+    assert [r["code"] for r in w.table("customer")] == ["C1", "C2"], "the header loaded"
+    assert len(w.table("customer_sdsbranch")) == 2 and len(w.table("customer_sdscreditcontrol")) == 2, "and its other two lines"
+    assert {path: w.st.read(path) for path in api_files} == before, "the skipped files are untouched"
+    assert w.sql and not any("BANKACC" in q or "TARIFF" in q for q in w.sql), "the skipped line tables are not read, not even their column lists"
+    # not in the hash: a bank account row that is skipped does not change the header's hash; including the skipped lines does (for every header)
+    w3 = world()
+    w3.db.execute("INSERT INTO AR_CUSTOMERBANKACC VALUES ('C1', 'MAYBANK')")
+    assert command(w3, skip=skip)[0] == 0
+    w2 = world(T.custom_map(lambda t: [t[x].update(verify=False) for x in ("customer_sdsbankacc", "customer_sdstariff")]))  # not the shared MAP
+    w2.db.execute("INSERT INTO AR_CUSTOMERBANKACC VALUES ('C1', 'MAYBANK')")
+    assert command(w2)[0] == 0
+    h1, h2, h3 = ({r["code"]: r["_row_hash"] for r in x.table("customer")} for x in (w, w2, w3))
+    assert h1 == h3, "the skipped bank account row is not in the hash"
+    assert all(h1[k] != h2[k] for k in h1), "with the skipped lines included the hash changes (that is what the NOTE says)"
+    # a skipped line table must be a line table of a requested header; never one that is itself requested; full only
+    for tables, skip, why in (("customer", "nope", "not a mapped table"), ("customer", "customer", "named in --tables"), ("customer", "supplier", "not a line table"),
+                              ("customer", "salesorder_sdsdocdetail", "its header salesorder is not among the requested --tables"),
+                              ("customer,customer_sdsbranch", "customer_sdsbranch", "named in --tables")):
+        w3 = world()
+        try:
+            command(w3, tables=tables, skip=skip)
+        except SystemExit as ex:
+            assert why in str(ex), (skip, str(ex))
+        else:
+            raise AssertionError(f"--skip-lines {skip} with --tables {tables} was accepted")
+        assert not w3.st.exists("erp_raw/customer.parquet") and not w3.sql, "nothing was read or written"
+    w4 = world()
+    try:
+        command(w4, skip="customer_sdsbankacc", command="incremental")
+    except SystemExit as ex:
+        assert "`full` only" in str(ex)
+    else:
+        raise AssertionError("--skip-lines on incremental was accepted")
+    # without the option nothing changes
+    assert "skipped" not in command(world())[1]
+    print("skip-lines OK: header + line load while a verify line is skipped (untouched file, not read, not hashed); unskipped verify line blocks; bad names refused")
+
+
 if __name__ == "__main__":
     check_drop_and_concat()
     check_gate()
@@ -821,4 +903,5 @@ if __name__ == "__main__":
     check_trailing_space_evidence()
     check_lastmodified_proof()
     check_trim_trailing_spaces()
+    check_skip_lines()
     print("\nresolve tools tests OK")

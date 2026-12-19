@@ -110,6 +110,12 @@ Per table, `"resolve": {"<erp_raw column>": rule}`; exactly one rule per column:
 `"drop": ["GEOLAT", ...]` (Firebird names). A derive rule may still read it (`"args": ["geolat", "geolong"]`): it is read, used, never written
 and never hashed. `--map-report` does not list a dropped column as an extra.
 
+**Skipping line tables:** `full --tables customer --skip-lines customer_sdsbankacc,customer_sdstariff` loads the header and its other lines and leaves the named
+line tables on the API sync: they are not read, not written (an existing file stays as it is), not in the header's row hash, and not part of the verify gate.
+Each name must be a line table whose header is in `--tables`; a table named in `--tables` cannot be skipped; `full` only. The run prints
+`skipped line tables (stay on the API sync): ...` first and a NOTE per header at the end: its row hash covers only the loaded lines and changes once the
+skipped lines are included later.
+
 **CHAR padding:** a table may set `"trim_trailing_spaces": false` (a JSON boolean, default `true`; `--check-map` refuses anything else). `true` strips trailing
 spaces only (never tab or newline). `false` writes every string of that table exactly as Firebird returns it, padding and real trailing spaces included.
 A line table has its own setting. Set to `false` on `account` and `batch` only.
