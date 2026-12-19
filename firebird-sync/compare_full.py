@@ -13,6 +13,10 @@ columns on one side only, column order, types, and every difference, which is so
   API side decoded           the trial holds base64 and its decoded bytes (utf-8, then cp1252) equal the API text (legacy import)
   API NULL (legacy import)   --api-null-ok COL,COL: the API value is NULL for these columns, not compared
   UNEXPLAINED                anything else. PASS only when this is 0 (and columns, order and types match); exit code 0 / 1.
+A table with no marker (map "marker": null; a line follows its header's) cannot prove an edit. It keeps new / deleted (key presence);
+every differing column on joined keys is an "unverifiable edit (no marker)", never UNEXPLAINED: per column the count, the percent of
+joined rows and up to 5 samples (key, API, trial; 80 characters). A column over 5% is SYSTEMATIC, likely a rule defect. Verdict: PASS
+only with no SYSTEMATIC column and unverifiable rows under 1% of the joined rows, else REVIEW (exit code 2) with the reason.
 The columns that have a carry, api or drop rule in the map are not compared: they are listed with how many are NULL in the trial.
 For a column only the API file has: its NULL count and the 5 most frequent values, to choose a rule from.
 For a derive rule (add, sub, mul) of a column in --api-null-ok: the lines whose result is 0 in documents the API filled, split
@@ -39,6 +43,7 @@ import readonly_io
 
 NOT_COMPARED = ("_row_hash", "_synced_at", "_run_id")  # differ by construction (hash recipe, time): a type difference here is a note
 SKIPPED = ("carry", "api", "drop")  # rules whose column a Firebird run does not write
+SYSTEMATIC_PCT, UNVERIFIABLE_PCT, SAMPLES = 5, 1, 5  # no-marker tables: a column over 5% of joined rows; rows under 1% still PASS
 ZERO_OPS = ("add", "sub", "mul")  # derive ops that can end in 0 (null_if_zero is allowed on these only)
 
 
@@ -131,9 +136,15 @@ def zero_report(entry, joined, c, say, rows):
     rows.append({"column": c, "kind": "null_if_zero", "note": f"{verdict}; {detail}"})
 
 
-def compare(name, entry, api, trial, say, null_ok=(), parent=None):
-    """Returns (csv rows, reasons it is not a PASS). `parent` = classify() of a line table's header (None: not known)."""
+def cut(v, n=80):
+    return repr(v) if len(str(v)) <= n else repr(str(v)[:n]) + "..."
+
+
+def compare(name, entry, api, trial, say, null_ok=(), parent=None, no_marker=None):
+    """Returns (csv rows, reasons it is not a PASS; a reason starting "REVIEW" is not a FAIL). `parent` = classify() of a line table's
+    header (None: not known). `no_marker`: edits cannot be proven (default: the entry has marker null and is not a line; run() says it for lines)."""
     key = entry["key"]
+    no_marker = (entry["kind"] != "line" and entry.get("marker") is None) if no_marker is None else no_marker
     rules = {c: r["kind"] for c, r in entry["resolve"].items() if r["kind"] in SKIPPED}
     rows, why = [], []
     a_cols, t_cols = api.column_names, trial.column_names
@@ -179,6 +190,8 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None):
     gone = api.filter(pc.invert(member(api[key], trial[key])))
     added = trial.filter(pc.invert(member(trial[key], api[key])))
     g = {k: (None if groups is None else groups[k]) for k in ("edited", "new", "deleted")}
+    if no_marker:
+        g["edited"] = None  # nothing proves an edit here
     gone_deleted, gone_edited = member(gone[ref], g["deleted"]), member(gone[ref], g["edited"])
     added_new, added_edited = member(added[ref], g["new"]), member(added[ref], g["edited"])
     n_deleted, n_new = count(gone_deleted), count(added_new)
@@ -186,9 +199,18 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None):
     lost = gone.filter(pc.invert(pc.or_(gone_deleted, gone_edited)))
     extra = added.filter(pc.invert(pc.or_(added_new, added_edited)))
     n_lost, n_extra = lost.num_rows, extra.num_rows
-    note = f"{n_deleted:,} deleted in source, {n_new:,} new, {n_edited:,} edited (lines of an edited header), {n_lost:,} + {n_extra:,} UNEXPLAINED"
-    rows.append({"column": "(keys)", "kind": "summary", "rows_differ": n_lost + n_extra, "unexplained": n_lost + n_extra, "note": note})
+    unv_keys = n_lost + n_extra if no_marker else 0  # a line added or removed under a document present on both sides
+    n_lost, n_extra = (0, 0) if no_marker else (n_lost, n_extra)
+    note = f"{n_deleted:,} deleted in source, {n_new:,} new, {n_edited:,} edited (lines of an edited header), " + (
+        f"{unv_keys:,} unverifiable edit (no marker)" if no_marker else f"{n_lost:,} + {n_extra:,} UNEXPLAINED")
+    rows.append({"column": "(keys)", "kind": "summary", "rows_differ": n_lost + n_extra + unv_keys, "unexplained": n_lost + n_extra,
+                 "unverifiable": unv_keys, "note": note})
     say(f"   keys only on one side: {gone.num_rows:,} in the API file, {added.num_rows:,} in the trial: {note}")
+    if unv_keys:
+        for side, t in (("API", lost), ("trial", extra)):
+            if t.num_rows:
+                say(f"   unverifiable edit (no marker), only in the {side} file, first {SAMPLES}: " + "; ".join(
+                    f"{key}={r[key]} ({ref}={r[ref]})" for r in t.slice(0, SAMPLES).select([key, ref]).to_pylist()))
     if n_lost or n_extra:
         why.append(f"keys only in one side, UNEXPLAINED: {n_lost:,} API, {n_extra:,} trial")
         for side, t in (("API", lost), ("trial", extra)):
@@ -204,7 +226,7 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None):
     still = None  # rows whose two markers did not move; None = a marker is missing, so nothing is marker-blind
     if blind_cols and all(m in cols for m in ("updatecount", "lastmodified")):
         still = pc.invert(pc.or_(differing(joined["updatecount"], joined["t__updatecount"]), differing(joined["lastmodified"], joined["t__lastmodified"])))
-    blind_n = {}
+    blind_n, unv_n, any_unv = {}, {}, member(joined[key], None)
     any_edit = any_print = any_dec = any_un = any_blind = pa.array([False] * joined.num_rows, pa.bool_())  # immutable: or_ makes new arrays
     for c in cols:
         try:
@@ -230,16 +252,24 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None):
         by_edit = pc.and_(bad, edited)
         blind = pc.and_(pc.and_(bad, pc.invert(edited)), still) if c in blind_cols and still is not None else member(joined[key], None)
         unexplained = pc.and_(pc.and_(bad, pc.invert(edited)), pc.invert(blind))
+        unverifiable = unexplained if no_marker else member(joined[key], None)  # nothing proves an edit: not UNEXPLAINED, but not explained either
+        if no_marker:
+            unexplained = member(joined[key], None)
         any_edit, any_un, any_blind = pc.or_(any_edit, by_edit), pc.or_(any_un, unexplained), pc.or_(any_blind, blind)
-        n_ed, n_un, n_bl, n_pr = count(by_edit), count(unexplained), count(blind), 0 if printed is None else count(printed)
-        blind_n[c] = n_bl
-        rows.append({"column": c, "kind": "compared", "rows_differ": n_ed + n_un + n_bl + n_pr, "updatecount_changed": n_ed if known else "",
-                     "printed": n_pr, "marker_blind": n_bl, "unexplained": n_un})
-        if n_ed + n_un + n_bl + n_pr:
+        any_unv = pc.or_(any_unv, unverifiable)
+        n_ed, n_un, n_bl, n_pr, n_uv = count(by_edit), count(unexplained), count(blind), 0 if printed is None else count(printed), count(unverifiable)
+        blind_n[c], unv_n[c] = n_bl, n_uv
+        rows.append({"column": c, "kind": "compared", "rows_differ": n_ed + n_un + n_bl + n_pr + n_uv, "updatecount_changed": n_ed if known else "",
+                     "printed": n_pr, "marker_blind": n_bl, "unverifiable": n_uv, "unexplained": n_un})
+        if n_ed + n_un + n_bl + n_pr + n_uv:
             parts = [f"{n:,} {w}" for n, w in ((n_ed, "edited"), (n_pr, "printed since the API pull"), (n_bl, "marker-blind change"), (n_un, "UNEXPLAINED")) if n]
             ex = joined.filter(unexplained).slice(0, 3).select([key, c, f"t__{c}"]).to_pylist()
-            say(f"   {c}: {n_ed + n_un + n_bl + n_pr:,} differ: {', '.join(parts)}" + "".join(
-                f"; {key}={r[key]} API {r[c]!r} trial {r[f't__{c}']!r}" for r in ex))
+            if n_uv:
+                parts.append(f"{n_uv:,} unverifiable edit (no marker) = {100 * n_uv / joined.num_rows:.1f}% of {joined.num_rows:,} joined rows"
+                             + (", SYSTEMATIC, likely a rule defect" if 100 * n_uv > SYSTEMATIC_PCT * joined.num_rows else ""))
+                ex = joined.filter(unverifiable).slice(0, SAMPLES).select([key, c, f"t__{c}"]).to_pylist()
+            say(f"   {c}: {n_ed + n_un + n_bl + n_pr + n_uv:,} differ: {', '.join(parts)}" + "".join(
+                f"; {key}={r[key]} API {cut(r[c])} trial {cut(r[f't__{c}'])}" for r in ex))
         if n_un:
             why.append(f"{c}: {n_un:,} rows differ, UNEXPLAINED")
     for c in sorted(set(null_ok) & set(cols)):
@@ -250,10 +280,24 @@ def compare(name, entry, api, trial, say, null_ok=(), parent=None):
         nulls = trial[c].null_count if c in t_cols else trial.num_rows
         rows.append({"column": c, "kind": f"rule: {kind}", "trial_null": nulls, "note": "column absent in the trial" if c not in t_cols else ""})
         say(f"   {c}: rule {kind}, not compared; {nulls:,} of {trial.num_rows:,} NULL in the trial")
+    if no_marker:
+        n_row = count(any_unv) + unv_keys
+        system = [c for c, n in unv_n.items() if 100 * n > SYSTEMATIC_PCT * joined.num_rows]
+        if system:
+            why.append(f"REVIEW: SYSTEMATIC (over {SYSTEMATIC_PCT}% of {joined.num_rows:,} joined rows), likely a rule defect: "
+                       + ", ".join(f"{c} {unv_n[c]:,}" for c in system))
+        if n_row and 100 * n_row >= UNVERIFIABLE_PCT * joined.num_rows:
+            why.append(f"REVIEW: {n_row:,} unverifiable rows (no marker, edits cannot be proven) are {100 * n_row / max(joined.num_rows, 1):.2f}% of "
+                       f"{joined.num_rows:,} joined rows, limit {UNVERIFIABLE_PCT}%")
     say(f"   summary: edited {count(any_edit) + n_edited:,} | new {n_new:,} | deleted in source {n_deleted:,} | printed since the API pull "
         f"{count(any_print):,} | API side decoded (legacy import) {count(any_dec):,} | marker-blind change {count(any_blind):,}"
-        + (f" ({', '.join(f'{c} {n:,}' for c, n in blind_n.items() if n)})" if any(blind_n.values()) else "") + f" | UNEXPLAINED {count(any_un) + n_lost + n_extra:,}")
+        + (f" ({', '.join(f'{c} {n:,}' for c, n in blind_n.items() if n)})" if any(blind_n.values()) else "") + (f" | unverifiable edit (no marker) {count(any_unv) + unv_keys:,}" if no_marker else "")
+        + f" | UNEXPLAINED {count(any_un) + n_lost + n_extra:,}")
     return rows, why
+
+
+def verdict(why):
+    return "PASS (all explained)" if not why else "REVIEW" if all(x.startswith("REVIEW") for x in why) else "FAIL"
 
 
 def run(a, storage, say=print):
@@ -281,15 +325,19 @@ def run(a, storage, say=print):
                 ok = ha is not None and ht is not None and tmap[h]["key"] in ha.column_names and tmap[h]["key"] in ht.column_names
                 heads[h] = classify(tmap[h], ha, ht) if ok else None
             parent = heads[h]
-        rows, why = compare(name, tmap[name], api, trial, say, null_ok, parent)
+        e = tmap[name]
+        rows, why = compare(name, e, api, trial, say, null_ok, parent, no_marker=tmap[e["parent"]["table"]]["marker"] is None if e["kind"] == "line" else e["marker"] is None)
         path = f"compare_{name}.csv"
         with open(path, "w", newline="") as f:
-            w = csv.DictWriter(f, ["column", "kind", "api_type", "trial_type", "rows_differ", "updatecount_changed", "printed", "marker_blind", "unexplained", "api_null", "trial_null", "note"])
+            w = csv.DictWriter(f, ["column", "kind", "api_type", "trial_type", "rows_differ", "updatecount_changed", "printed", "marker_blind", "unverifiable", "unexplained", "api_null", "trial_null", "note"])
             w.writeheader()
             w.writerows(rows)
         out[name] = why
-        say(f"   wrote {path}\n   {name}: {'PASS (all explained)' if not why else 'FAIL'}" + "".join(f"\n      - {w}" for w in why) + "\n")
-    say("PASS (all explained)" if not any(out.values()) else "FAIL: UNEXPLAINED differences in " + ", ".join(t for t, w in out.items() if w))
+        say(f"   wrote {path}\n   {name}: {verdict(why)}" + "".join(f"\n      - {w}" for w in why) + "\n")
+    fail = [t for t, w in out.items() if any(not x.startswith("REVIEW") for x in w)]
+    review = [t for t, w in out.items() if w and t not in fail]
+    say("PASS (all explained)" if not fail and not review else
+        "; ".join(([f"FAIL: UNEXPLAINED differences in {', '.join(fail)}"] if fail else []) + ([f"REVIEW: {', '.join(review)}"] if review else [])))
     return out
 
 
@@ -302,7 +350,8 @@ def main(argv=None):
     p.add_argument("--api-null-ok", default="", metavar="COLUMN[,COLUMN]",
                    help="columns whose NULLs on the API side are legacy: those rows are counted, not compared")
     a = p.parse_args(argv)
-    return 0 if not any(run(a, readonly_io.open_storage(a)).values()) else 1
+    out = run(a, readonly_io.open_storage(a))
+    return 1 if any(x for w in out.values() for x in w if not x.startswith("REVIEW")) else 2 if any(out.values()) else 0
 
 
 if __name__ == "__main__":

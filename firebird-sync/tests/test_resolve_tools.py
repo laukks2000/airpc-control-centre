@@ -20,6 +20,8 @@ import test_firebird_sync as T  # the fake Firebird and the harness
 
 import compare_full
 import fb_map
+import fb_source
+import firebird_sync as fs
 import verify_rules
 
 ec, CAT, MAP, HERE = T.ec, T.CAT, T.MAP, T.HERE
@@ -519,6 +521,128 @@ def check_batch2():
     print("batch 2 OK: carry on the salescreditnote header, marker-blind classification per column")
 
 
+# ---------------------------------------------------------------- 7. customer_sdsbranch: geocoordinate from geolat + geolong, nothing Firebird-only written
+class StubCursor:
+    """What fb_source.Session reads: BLOB metadata query (no BLOBs), then one data query."""
+    def __init__(self, names, rows):
+        self.names, self.data, self.meta = names, rows, False
+
+    def execute(self, sql, params=()):
+        self.meta = sql is fb_source.BLOBS
+
+    @property
+    def description(self):
+        return [(n,) for n in self.names]
+
+    def fetchall(self):
+        return [] if self.meta else self.data
+
+
+def check_geocoordinate():
+    e = MAP["customer_sdsbranch"]
+    assert e["resolve"]["geocoordinate"]["derive"] == {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}
+    assert e["drop"] == ["GEOLAT", "GEOLONG", "ROWVER"] and e["hidden"] == {"geolat", "geolong"}, "read for the rule, never written"
+    cols = [c["name"].upper() for c in CAT["customer"]["children"]["sdsbranch"]["columns"] if c["name"] != "geocoordinate"] + ["GEOLAT", "GEOLONG", "ROWVER"]
+    rep = fb_map.report_one(e, cols)
+    assert rep["missing"] == [] and rep["extra"] == [], "ROWVER is dropped: not an extra column that would be added to the output"
+    assert fb_map.report_one(T.custom_map(lambda t: t["customer_sdsbranch"].update(drop=["GEOLAT", "GEOLONG"]))["customer_sdsbranch"], cols)["extra"] == ["rowver"]
+
+    names = ["DTLKEY", "CODE", "BRANCHNAME", "GEOLAT", "GEOLONG", "ROWVER"]
+    data = [(1, "C1", "HQ", "3.1", "101.5", 7), (2, "C1", "KL", 3.2, 101.6, 8), (3, "C1", "JB", None, "103.7", 9)]
+
+    def written(tmap):
+        raw = fb_source.Session(StubCursor(names, data))._rows(tmap["customer_sdsbranch"], "SELECT * FROM AR_CUSTOMERBRANCH")
+        t = fs.Table("customer", CAT, tmap, fs.DEFAULTS)
+        _, _, _, detail = fs.build(t, [{"code": "C1"}], {"sdsbranch": raw}, {}, {})
+        return detail["C1"]["sdsbranch"]
+
+    out = written(MAP)
+    assert [r["geocoordinate"] for r in out] == ["3.1,101.5", "3.2,101.6", None], "concat with a comma; a NULL part gives NULL"
+    assert not {"geolat", "geolong", "rowver"} & {k for r in out for k in r}, "Firebird-only columns are not in the output"
+    leak = written(T.custom_map(lambda t: t["customer_sdsbranch"].update(drop=["GEOLAT", "GEOLONG"])))
+    assert "rowver" in leak[0], "without the drop, ROWVER would have been written (the test sees it)"
+    print("geocoordinate OK: concat(geolat, geolong) with a comma, geolat / geolong / rowver read for the rule or dropped, none written")
+
+
+# ---------------------------------------------------------------- 8. compare_full for a table with no marker
+def check_no_marker():
+    area, line = MAP["area"], MAP["customer_sdscreditcontrol"]
+    assert area["marker"] is None and MAP["customer"]["marker"] == "LASTMODIFIED"
+
+    def master(keys, **over):
+        cols = {"code": pa.array([f"A{k:03d}" for k in keys]), "description": pa.array([f"d{k}" for k in keys]), "isactive": pa.array(["1"] * len(keys))}
+        cols.update(over)
+        return pa.table(cols)
+
+    def run(api, trial, entry=area, **kw):
+        said = []
+        rows, why = compare_full.compare("t", entry, api, trial, said.append, **kw)
+        return rows, why, said
+
+    n = 200
+    api = master(range(n))
+
+    def differ(col, count, value=lambda i: f"changed{i}"):
+        vals = [value(i) if i < count else f"d{i}" for i in range(n)]
+        return master(range(n), **{col: pa.array(vals)})
+
+    # new and deleted (key presence) are explained; nothing differs: PASS
+    rows, why, said = run(master(range(1, n)), master(list(range(1, n - 1)) + [n + 5]))
+    assert why == [] and compare_full.verdict(why).startswith("PASS"), why
+    assert any("1 deleted in source, 1 new" in s for s in said), said
+    # 1 of 200 rows differ (0.5%): PASS, but shown as an unverifiable edit, with its sample, and never UNEXPLAINED
+    rows, why, said = run(api, differ("description", 1))
+    assert why == [] and any("description: 1 differ: 1 unverifiable edit (no marker) = 0.5% of 200 joined rows" in s and "code=A000 API 'd0' trial 'changed0'" in s for s in said), said
+    assert any("| unverifiable edit (no marker) 1 | UNEXPLAINED 0" in s for s in said), said
+    assert [r["unverifiable"] for r in rows if r["column"] == "description"] == [1] and all(not r.get("unexplained") for r in rows)
+    # 2 of 200 (1.0%): not under 1%: REVIEW, not FAIL, and not SYSTEMATIC
+    rows, why, said = run(api, differ("description", 2))
+    assert len(why) == 1 and why[0].startswith("REVIEW: 2 unverifiable rows") and "1.00%" in why[0] and compare_full.verdict(why) == "REVIEW", why
+    assert not any("SYSTEMATIC" in s for s in said)
+    # exactly 5% of the joined rows is not SYSTEMATIC (over 5% is), still REVIEW for the 1% rule
+    assert [w for w in run(api, differ("description", 10))[1] if "SYSTEMATIC" in w] == []
+    rows, why, said = run(api, differ("description", 11, lambda i: "x" * 200))
+    assert any(w.startswith("REVIEW: SYSTEMATIC") and "description 11" in w for w in why), why
+    assert compare_full.verdict(why) == "REVIEW"
+    line_ = next(s for s in said if s.startswith("   description:"))
+    assert "SYSTEMATIC, likely a rule defect" in line_ and "5.5% of 200" in line_, line_
+    assert line_.count(" API ") == 5 and ("'" + "x" * 80 + "'...") in line_ and "x" * 81 not in line_, "5 samples, 80 characters each"
+    # another column on the list stays separate: only the SYSTEMATIC one is named
+    both = master(range(n), description=differ("description", 11).column("description"), isactive=pa.array(["0"] + ["1"] * (n - 1)))
+    assert [w for w in run(api, both)[1] if w.startswith("REVIEW: SYSTEMATIC")] == ["REVIEW: SYSTEMATIC (over 5% of 200 joined rows), likely a rule defect: description 11"]
+    # structure problems are still a FAIL, next to a REVIEW
+    rows, why, said = run(api, differ("description", 11).drop_columns(["isactive"]))
+    assert compare_full.verdict(why) == "FAIL" and any(w.startswith("columns only in the API file") for w in why), why
+    # --api-null-ok is honoured: an API NULL is not compared
+    nul = master(range(n), description=pa.array([None] * 50 + [f"d{i}" for i in range(50, n)]))
+    assert run(nul, differ("description", 0), null_ok={"description"})[1] == []
+    assert run(nul, differ("description", 0))[1] != [], "without it the NULLs are differences"
+    # a table WITH a marker behaves as before: no updatecount to explain it, so UNEXPLAINED / FAIL, never REVIEW
+    rows, why, _ = run(api, differ("description", 1), MAP["customer"])
+    assert why == ["description: 1 rows differ, UNEXPLAINED"] and compare_full.verdict(why) == "FAIL"
+    # lines follow their header: a line added under a customer on both sides is an unverifiable edit; a line of a new customer is explained
+    heads = compare_full.classify(MAP["customer_sdscreditcontrol"] | {"key": "code"}, master([1, 2]), master([1, 2, 3]))
+    lines = lambda keys, parents: pa.table({"dtlkey": pa.array(keys, pa.int64()), "code": pa.array(parents), "doctype": pa.array(["x"] * len(keys))})
+    rows, why, said = run(lines([1, 2], ["A001", "A002"]), lines([1, 2, 3, 4], ["A001", "A002", "A001", "A003"]), line, parent=heads, no_marker=True)
+    assert why == [] or all(w.startswith("REVIEW") for w in why), why  # 1 line under an existing customer: 1 of 2 joined rows is far over 1%
+    assert any("1 new" in s and "1 unverifiable edit (no marker)" in s for s in said), said
+    assert compare_full.verdict(why) == "REVIEW"
+    # the whole command: exit code 2 for REVIEW, 0 for PASS, 1 for FAIL
+    st_dir = tempfile.mkdtemp()
+    st = ec.LocalStorage(st_dir)
+    ec.write_parquet(st, "erp_raw/area.parquet", api)
+    argv = ["--local", st_dir, "--map", MAP_PATH, "--trial", "erp_raw_trial", "--tables", "area"]
+    here = os.getcwd()
+    os.chdir(tempfile.mkdtemp())
+    try:
+        for trial, code in ((api, 0), (differ("description", 11), 2), (differ("description", 11).drop_columns(["isactive"]), 1)):
+            ec.write_parquet(st, "erp_raw_trial/area.parquet", trial)
+            assert compare_full.main(argv) == code, code
+    finally:
+        os.chdir(here)
+    print("no-marker OK: new/deleted by key, differing columns are unverifiable edits with count, percent and 5 samples; SYSTEMATIC over 5%; PASS under 1%, else REVIEW (exit 2)")
+
+
 if __name__ == "__main__":
     check_drop_and_concat()
     check_gate()
@@ -529,4 +653,6 @@ if __name__ == "__main__":
     check_null_if_zero_and_changed()
     check_batch2()
     check_const_rule()
+    check_geocoordinate()
+    check_no_marker()
     print("\nresolve tools tests OK")

@@ -153,7 +153,7 @@
    "resolve": {
     "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}, "verify": true}
    },
-   "drop": ["GEOLAT", "GEOLONG"]
+   "drop": ["GEOLAT", "GEOLONG", "ROWVER"]
   },
   "customer_sdscreditcontrol": {
    "firebird_table": "AR_CUSTOMERCRCTRL",

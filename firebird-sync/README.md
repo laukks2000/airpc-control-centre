@@ -156,6 +156,12 @@ when UNEXPLAINED is 0, else FAIL (exit code 1):
 | API NULL (legacy import) | `--api-null-ok COL,COL`: these columns are not compared where the API value is NULL |
 | UNEXPLAINED | anything else, e.g. a different value with the same `updatecount`, or a line under an unchanged header |
 
+**A table with no marker** (`"marker": null` in the map; a line table follows its header's) cannot prove an edit. New and deleted still work by key.
+Every differing column on joined keys is an *unverifiable edit (no marker)*, never UNEXPLAINED and never PASS by default: per column the count, the
+percent of joined rows and up to 5 samples (key, API value, trial value, cut at 80 characters). A column over 5% of the joined rows is flagged
+**SYSTEMATIC, likely a rule defect**. The verdict is PASS only with no SYSTEMATIC column and unverifiable rows under 1% of the joined rows; otherwise
+**REVIEW** with the reason (exit code 2; 1 stays for a FAIL). `--api-null-ok` works as before. Tables with a marker behave as before.
+
 It also reports columns only on one side, column order and types (these still FAIL), and the first 3 keys of each UNEXPLAINED finding (a line
 shows its header key too). Line tables are explained by their header files, which are read even if only the line table is named. Columns with
 a carry/api/drop rule are not compared: they are listed with how many are NULL in the trial. A `_synced_at` that is `timestamp[ns]` in the API
