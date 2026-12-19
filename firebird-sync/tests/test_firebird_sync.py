@@ -579,7 +579,7 @@ def check_command():
 
     w = World()
     w.db.execute("CREATE TABLE WHTAX (AUTOKEY INTEGER, LASTMODIFIED INTEGER)")  # a VERIFY table
-    ns = lambda c, **k: argparse.Namespace(command=c, tables=k.get("tables", "salesorder"), accept_missing=k.get("accept", ""), keep_dropped=k.get("keep", False))
+    ns = lambda c, **k: argparse.Namespace(command=c, tables=k.get("tables", "salesorder"), accept_missing=k.get("accept", ""), keep_dropped=k.get("keep", False), allow_verify=k.get("allow", False))
     assert fs.command(ns("full"), w.cfg, CAT, MAP, w.src, w.st) == 2, "a full load started with unaccepted missing columns"
     assert not w.st.exists("erp_raw/salesorder.parquet")
     assert fs.command(ns("full", accept="salesorder"), w.cfg, CAT, MAP, w.src, w.st) == 0  # accepts its lines too
@@ -587,12 +587,34 @@ def check_command():
     assert fs.command(ns("incremental", tables="ALL"), w.cfg, CAT, MAP, w.src, w.st) == 0  # the other 40+ tables: no state, left out
     assert fs.command(ns("compact", tables="ALL"), w.cfg, CAT, MAP, w.src, w.st) == 0  # nothing applied yet: nothing to do
     assert fs.command(ns("full", tables="whtax"), w.cfg, CAT, MAP, w.src, w.st) == 2, "a VERIFY table was loaded"
+    # --allow-verify: only into a scratch folder; erp_raw refuses (any spelling), before anything is read; other commands refuse
+    import contextlib
+    import io
+    w.db.execute("INSERT INTO WHTAX VALUES (1, 5)")
+
+    def go(cfg, **k):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = fs.command(ns("full", tables="whtax", accept="whtax", **k), cfg, CAT, MAP, w.src, w.st)
+        return code, out.getvalue()
+
+    for path in ("erp_raw", "erp_raw/", "ERP_RAW"):
+        code, out = go({**w.cfg, "erpRawPath": path}, allow=True)
+        assert code == 2 and "verify tables load into a scratch folder only; promote after compare_full PASS and after removing the flag" in out, (path, out)
+    assert not w.st.exists("erp_raw/whtax.parquet")
+    code, out = go({**w.cfg, "erpRawPath": "erp_raw_scratch"})
+    assert code == 2 and "marked verify in the map" in out and not w.st.exists("erp_raw_scratch/whtax.parquet"), "without the flag nothing changed"
+    code, out = go({**w.cfg, "erpRawPath": "erp_raw_scratch"}, allow=True)
+    assert code == 0 and "--allow-verify: into erp_raw_scratch" in out and "whtax (table)" in out, out
+    assert w.st.exists("erp_raw_scratch/whtax.parquet") and not w.st.exists("erp_raw/whtax.parquet")
+    inc = argparse.Namespace(command="incremental", tables="whtax", accept_missing="", keep_dropped=False, allow_verify=True)
+    assert fs.command(inc, {**w.cfg, "erpRawPath": "erp_raw_scratch"}, CAT, MAP, w.src, w.st) == 2, "--allow-verify is for full only"
     try:
         fs.command(ns("full", tables="stockitem"), w.cfg, CAT, MAP, w.src, w.st)
         raise SystemExit("an unmapped table was accepted")
     except SystemExit as e:
         assert "Not in the map" in str(e)
-    print("commands OK: full refused until missing columns are accepted, VERIFY tables refused, ALL skips tables without a full load")
+    print("commands OK: full refused until missing columns are accepted, VERIFY tables refused (loaded with --allow-verify into a scratch folder only), ALL skips tables without a full load")
 
 
 def check_naive_aware():

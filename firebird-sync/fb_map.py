@@ -261,12 +261,13 @@ def pending_rules(tmap):
     return [(c, t, n, sorted(v)) for (c, t, n), v in sorted(groups.items())]
 
 
-def gate(tmap, reports, tables, accept):
-    """Reasons a full load must not start (empty list = go). `reports` = {table: report_one(...)}."""
+def gate(tmap, reports, tables, accept, allow_verify=False):
+    """Reasons a full load must not start (empty list = go). `reports` = {table: report_one(...)}. `allow_verify`: a table marked
+    verify no longer blocks (firebird_sync.command only passes it for a scratch folder)."""
     why = []
     for t in tables:
         e, r = tmap[t], reports[t]
-        if e["verify"]:
+        if e["verify"] and not allow_verify:
             why.append(f"{t}: marked verify in the map. Check it with the DBA, then remove the flag")
         why += [f"{t}: {p}" for p in r["problems"]]
         if r["missing"] and t not in accept:

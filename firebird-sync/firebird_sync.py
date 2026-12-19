@@ -719,15 +719,27 @@ def command(a, cfg, catalog, tmap, src, storage):
         names = [e for e in names if e not in waiting]
         if waiting:
             print(f"{len(waiting)} tables have no full load yet and are left out: {', '.join(waiting)}\n")
+    allow_verify = getattr(a, "allow_verify", False)
+    if allow_verify:  # checked before anything is read
+        if a.command != "full":
+            print("--allow-verify is for `full` only.")
+            return 2
+        if cfg["erpRawPath"].strip("/\\").lower() == "erp_raw":  # also "erp_raw/" and "ERP_RAW": a spelling must not get around it
+            print("verify tables load into a scratch folder only; promote after compare_full PASS and after removing the flag")
+            return 2
     if a.command == "full":
         reps = reports_for(src, tmap, names, catalog, skip)  # a skipped line table is not read: no report, no gate
         tabs = [tb for e in names for tb in tables_of(catalog, e, skip)]
         accept = {x.strip() for x in a.accept_missing.split(",") if x.strip()}
         accept |= {c["table"] for e in accept if e in catalog for c in catalog[e]["children"].values()}  # its lines too
-        why = fb_map.gate(tmap, reps, tabs, accept)
+        why = fb_map.gate(tmap, reps, tabs, accept, allow_verify)
         if why:
             print("The full load did not start:\n  " + "\n  ".join(why))
             return 2
+        if allow_verify:
+            flagged = [f"{t} ({'table' if tmap[t]['verify'] else 'rules: ' + ', '.join(sorted(c for c, r in tmap[t]['resolve'].items() if r['verify']))})"
+                       for t in tabs if tmap[t]["verify"] or any(r["verify"] for r in tmap[t]["resolve"].values())]
+            print(f"--allow-verify: into {cfg['erpRawPath']} (a scratch folder), verify tables being loaded: {', '.join(flagged) or 'none'}")
     if a.keep_dropped:
         if a.command != "full" or "trial" not in cfg["erpRawPath"].lower():
             print("--keep-dropped is for `full` into a trial folder only: erpRawPath must contain 'trial' (e.g. erp_raw_trial).")
@@ -800,6 +812,9 @@ def main(argv=None):
                    help="full: tables whose erp_raw columns missing in Firebird (and with no resolve rule) were read in --map-report and accepted")
     p.add_argument("--skip-lines", default="", metavar="TABLE[,TABLE]",
                    help="full: line tables (erp_raw names) whose header is in --tables, left out: not read, not written, not in the header's row hash")
+    p.add_argument("--allow-verify", action="store_true",
+                   help="full: tables marked verify load too, into a scratch erpRawPath only (refused when it is erp_raw). "
+                        "Promote a table that passed compare_full by removing its verify flag from the map, never with this flag")
     p.add_argument("--keep-dropped", action="store_true",
                    help="full, trial only (erpRawPath must contain 'trial'): also WRITE the Firebird-only columns the map drops, "
                         "so verify_rules.py --inputs can read them. Never for the real erp_raw")

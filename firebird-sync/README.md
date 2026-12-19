@@ -166,6 +166,15 @@ when UNEXPLAINED is 0, else FAIL (exit code 1):
 | API NULL (legacy import) | `--api-null-ok COL,COL`: these columns are not compared where the API value is NULL |
 | UNEXPLAINED | anything else, e.g. a different value with the same `updatecount`, or a line under an unchanged header |
 
+**`full --allow-verify`:** tables marked `verify` in the map load too, into a scratch `erpRawPath` only (an `erp_raw` path is refused with
+"verify tables load into a scratch folder only; promote after compare_full PASS and after removing the flag"; `full` only). Every verify table
+being loaded is printed. Without the flag nothing changes. To promote a table that passed `compare_full`, remove its `verify` flag from the map
+(a separate step) and load it normally: `erp_raw` never receives a flagged table.
+
+**`fb_discover.py`:** read-only, metadata only (RDB$RELATIONS, RDB$RELATION_FIELDS: names, no rows). For each endpoint (and line table) the map
+lacks, it scores the Firebird tables by shared column names, prints the top 3, writes `dba_request/discovered.csv` and a `GRANT SELECT ... TO
+AIRPC_READ;` block (candidates of 60% or more, then `COMMIT;`). System, `SY_*`, `REG*`, `USERS_RIGHT` and already mapped tables are left out.
+
 **A table with no marker** (`"marker": null` in the map; a line table follows its header's) cannot prove an edit. New and deleted still work by key.
 Every differing column on joined keys is an *unverifiable edit (no marker)*, never UNEXPLAINED and never PASS by default: per column the count, the
 percent of joined rows and up to 5 samples (key, API value, trial value, cut at 80 characters). A column over 5% of the joined rows is flagged

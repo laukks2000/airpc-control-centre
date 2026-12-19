@@ -384,7 +384,12 @@
     "table": "journalentry",
     "column": "dockey"
    },
-   "marker": null
+   "marker": null,
+   "resolve": {
+    "localcrwithtax": {"derive": {"op": "add", "args": ["localcr", "localtaxamt"], "null_if_zero": true}, "verify": true},
+    "localdrwithtax": {"derive": {"op": "add", "args": ["localdr", "localtaxamt"], "null_if_zero": true}, "verify": true}
+   },
+   "note": "localcrwithtax and localdrwithtax are a GUESS (not confirmed by the DBA): modelled on amountwithtax = amount + taxamt, with localtaxamt the only tax amount of this line table. A line holds a debit or a credit, so the tax may belong to one side only: check with verify_rules.py and the DBA"
   },
   "location": {
    "firebird_table": "ST_LOCATION",

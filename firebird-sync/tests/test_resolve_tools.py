@@ -7,6 +7,7 @@ Run:  uv run python firebird-sync/tests/test_resolve_tools.py      (no Firebird,
 import argparse
 import base64
 import csv
+import decimal
 import json
 import datetime as dt
 import os
@@ -973,6 +974,22 @@ def check_customer_and_null_evidence():
     print("customer OK: exact strings kept, lines meet a padded customer, outstanding marker-blind, --api-null-ok evidence printed, verdict unchanged")
 
 
+# ---------------------------------------------------------------- 14. journalentry: the guessed localcrwithtax / localdrwithtax rules
+def check_journal_guess():
+    e = MAP["journalentry_sdsdocdetail"]
+    assert MAP["journalentry"]["resolve"] == {}
+    assert {c: (r["kind"], r["derive"], r["verify"]) for c, r in e["resolve"].items()} == {
+        "localcrwithtax": ("derive", {"op": "add", "args": ["localcr", "localtaxamt"], "null_if_zero": True}, True),
+        "localdrwithtax": ("derive", {"op": "add", "args": ["localdr", "localtaxamt"], "null_if_zero": True}, True)}, "a guess: both flagged verify"
+    assert "GUESS" in e["note"] and {"localcr", "localdr", "localtaxamt"} <= set(e["erp_columns"]), "only columns of the catalog; the guess is said in the map"
+    D = decimal.Decimal
+    d = fb_map.derive
+    assert d(e["resolve"]["localcrwithtax"]["derive"], {"localcr": D("10"), "localtaxamt": D("0.6")}) == D("10.6")
+    assert d(e["resolve"]["localdrwithtax"]["derive"], {"localdr": D(0), "localtaxamt": D(0)}) is None, "null_if_zero"
+    assert any(c == "localcrwithtax" and "journalentry_sdsdocdetail" in tabs for c, _, _, tabs in fb_map.pending_rules(MAP)), "still listed as to verify"
+    print("journal OK: localcrwithtax / localdrwithtax = add(local side, localtaxamt), null_if_zero, verify, noted as a guess")
+
+
 if __name__ == "__main__":
     check_drop_and_concat()
     check_gate()
@@ -990,4 +1007,5 @@ if __name__ == "__main__":
     check_trim_trailing_spaces()
     check_skip_lines()
     check_customer_and_null_evidence()
+    check_journal_guess()
     print("\nresolve tools tests OK")
