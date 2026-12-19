@@ -776,8 +776,8 @@ def check_trim_trailing_spaces():
     # the hash sees the difference (a re-load rewrites the rows)
     assert fs.row_hash({"docno": "X"}, {}) != fs.row_hash({"docno": "X "}, {})
 
-    # only account and batch carry the option
-    four = {"account", "batch", "customer", "customer_sdsbranch"}
+    # only these six carry the option
+    four = {"account", "batch", "customer", "customer_sdsbranch", "supplier", "supplier_sdsbranch"}
     assert sorted(n for n in MAP if "trim_trailing_spaces" in json.load(open(MAP_PATH))["tables"][n]) == sorted(four)
     assert {n for n, e in MAP.items() if e["trim_trailing_spaces"] is False} == four
     assert all(e["trim_trailing_spaces"] is True for n, e in MAP.items() if n not in four)
@@ -805,7 +805,7 @@ def check_trim_trailing_spaces():
         assert "trim_trailing_spaces must be true or false" in str(ex), ex
     else:
         raise AssertionError("--check-map accepted \"false\" as a string")
-    print("trim OK: default trims spaces only; false keeps 'X ' and two spaces on that table (a line table has its own); only account, batch, customer and customer_sdsbranch; a non-boolean is refused by --check-map")
+    print("trim OK: default trims spaces only; false keeps 'X ' and two spaces on that table (a line table has its own); only account, batch, customer, supplier and their branch tables; a non-boolean is refused by --check-map")
 
 
 # ---------------------------------------------------------------- 12. full --skip-lines
@@ -895,7 +895,7 @@ def check_customer_and_null_evidence():
     four = {n for n, e in MAP.items() if e["trim_trailing_spaces"] is False}
     assert {"customer", "customer_sdsbranch"} <= four and MAP["customer_sdscreditcontrol"]["trim_trailing_spaces"] is True
     assert MAP["customer"]["marker_blind_columns"] == ["outstanding"]
-    assert sorted(n for n, e in MAP.items() if e.get("marker_blind_columns")) == ["customer", "customerinvoice", "salescreditnote"]
+    assert sorted(n for n, e in MAP.items() if e.get("marker_blind_columns")) == ["customer", "customerinvoice", "salescreditnote", "supplier"]
 
     # strings of customer and its branch lines are exact; the credit-control lines (their own setting) are trimmed and still meet their customer
     t = fs.Table("customer", CAT, MAP, fs.DEFAULTS)
@@ -990,6 +990,91 @@ def check_journal_guess():
     print("journal OK: localcrwithtax / localdrwithtax = add(local side, localtaxamt), null_if_zero, verify, noted as a guess")
 
 
+# ---------------------------------------------------------------- 15. supplier like customer; a table with no key is compared as row multisets
+def check_keyless_and_supplier():
+    assert MAP["supplier"]["trim_trailing_spaces"] is False and MAP["supplier_sdsbranch"]["trim_trailing_spaces"] is False
+    assert MAP["supplier"]["marker_blind_columns"] == ["outstanding"] and not MAP["supplier_sdsbranch"].get("marker_blind_columns")
+    assert MAP["supplier_sdscreditcontrol"]["trim_trailing_spaces"] is True and MAP["supplier"]["verify"] and MAP["supplier_sdsbranch"]["verify"], "nothing else changed"
+
+    ent = MAP["customer_sdsbankacc"]
+    assert ent["key"] is None
+    ent_carry = {**ent, "resolve": {"ref": {"kind": "carry", "carry": True, "verify": False}}}
+
+    def tab(rows, **extra):
+        cols = {"code": [r[0] for r in rows], "bank": [r[1] for r in rows], "accno": [r[2] for r in rows]}
+        cols.update({k: v for k, v in extra.items()})
+        return pa.table({k: pa.array(v) for k, v in cols.items()})
+
+    def run(api, trial, entry=ent, **kw):
+        said = []
+        rows, why = compare_full.compare_multiset("t", entry, api, trial, said.append, **kw)
+        return rows, why, said
+
+    base = [("C1", "MBB", "111"), ("C1", "MBB", "111"), ("C2", "CIMB", "222"), ("C3", None, "333")]
+    api = tab(base, _synced_at=[1, 2, 3, 4], ref=["x", "y", "z", "w"])  # _synced_at and the carry column are left out
+    trial = tab(list(reversed(base)), _row_hash=["a", "b", "c", "d"])  # any order, duplicates counted
+    rows, why, said = run(api, trial, ent_carry)
+    assert why == [] and compare_full.verdict(why).startswith("PASS"), (why, said)
+    assert any("API 4 rows, trial 4 rows" in s for s in said) and any("rows only in the API: 0; only in the trial: 0" in s for s in said), said
+
+    # a duplicate is counted: 2 x C1 against 1 x C1 differs
+    long = "z" * 100
+    api2 = tab(base[:3] + [("C9", long, "9")])
+    trial2 = tab([base[0], base[2], ("C9", long, "9"), ("C8", "OCBC", "8")])
+    rows, why, said = run(api2, trial2)
+    assert any("rows only in the API: 1; only in the trial: 1" in s for s in said), said
+    assert any("only in the API" in s and "code='C1', bank='MBB', accno='111'" in s for s in said) and any("code='C8', bank='OCBC'" in s for s in said), said
+    assert why and why[0].startswith("1 of 4 rows differ (25.00%)") and compare_full.verdict(why) == "FAIL", why
+
+    # under 1%: REVIEW (exit code 2), over: FAIL; samples are limited to 5 and cut at 80 characters
+    many = [(f"C{i}", "B", str(i)) for i in range(300)]
+    rows, why, said = run(tab(many), tab(many[:-1] + [("CX", long, "x")]))
+    assert len(why) == 1 and why[0].startswith("REVIEW: 1 of 300 rows differ (0.33%") and compare_full.verdict(why) == "REVIEW", why
+    assert any("'" + "z" * 80 + "'..." in s for s in said) and not any("z" * 81 in s for s in said)
+    rows, why, said = run(tab(many), tab([("Q" + str(i), "B", "q") for i in range(300)]))
+    sample = next(s for s in said if "only in the API, up to 5 of 300 distinct" in s)
+    assert sample.count("code=") == 5 and compare_full.verdict(why) == "FAIL", sample
+
+    # --api-null-ok: an API NULL matches a trial row equal in every other column, once per row
+    api3 = tab([("C1", None, "1"), ("C1", None, "1"), ("C2", "B", "2")])
+    trial3 = tab([("C1", "MBB", "1"), ("C1", "MBB", "1"), ("C2", "B", "2")])
+    rows, why, said = run(api3, trial3)
+    assert why and compare_full.verdict(why) == "FAIL"
+    rows, why, said = run(api3, trial3, null_ok={"bank"})
+    assert why == [] and any("API NULL (legacy import), bank: 2 API rows matched" in s for s in said), (why, said)
+    rows, why, said = run(api3, tab([("C1", "MBB", "1"), ("C2", "B", "2"), ("C5", "B", "5")]), null_ok={"bank"})
+    assert any("rows only in the API: 1; only in the trial: 1" in s for s in said), said  # one API NULL row matched, the other has no partner
+    rows, why, said = run(api3, tab([("C1", "MBB", "9"), ("C1", "MBB", "1"), ("C2", "B", "2")]), null_ok={"bank"})
+    assert any("rows only in the API: 1; only in the trial: 1" in s for s in said), "NULL is a wildcard only for the columns named; accno 1 against 9 stays a difference"
+
+    # a column only in one file, a type that cannot be compared
+    rows, why, said = run(tab(base), tab(base).append_column("zz", pa.array([1, 2, 3, 4])))
+    assert any("columns only in the API file: []; only in the trial: ['zz']" in s for s in why), why
+    ok = tab(base)
+    bad = ok.set_column(2, "accno", pa.array(["a", "b", "c", "d"])).set_column(0, "code", pa.array([1, 2, 3, 4]))
+    rows, why, said = run(bad, ok)
+    assert any(x.startswith("type of code") for x in why), why
+
+    # the whole command: a keyless table is no longer skipped; the verdict and the CSV
+    st = ec.LocalStorage(tempfile.mkdtemp())
+    ec.write_parquet(st, "erp_raw/customer_sdsbankacc.parquet", tab(base, _synced_at=[1, 2, 3, 4]))
+    ec.write_parquet(st, "erp_raw_trial/customer_sdsbankacc.parquet", tab(base))
+    a = argparse.Namespace(map=MAP_PATH, api="erp_raw", trial="erp_raw_trial", tables="customer_sdsbankacc,nope", api_null_ok="")
+    here = os.getcwd()
+    os.chdir(tempfile.mkdtemp())
+    try:
+        res = compare_full.run(a, st, say=lambda *x: None)
+        assert res["customer_sdsbankacc"] == [] and res["nope"] == ["not a mapped table"], res
+        ec.write_parquet(st, "erp_raw_trial/customer_sdsbankacc.parquet", tab(base[:3]))
+        assert compare_full.run(a, st, say=lambda *x: None)["customer_sdsbankacc"][0].startswith("1 of 4 rows differ"), "1 of 4 rows is 25%: FAIL"
+        with open("compare_customer_sdsbankacc.csv") as f:
+            r = next(csv.DictReader(f))
+        assert r["column"] == "(rows)" and r["kind"] == "multiset" and r["rows_differ"] == "1"
+    finally:
+        os.chdir(here)
+    print("keyless OK: row multisets (order and carry/_synced_at/_row_hash ignored, duplicates counted), PASS / REVIEW under 1% / FAIL, --api-null-ok, 5 samples cut at 80; supplier keeps trailing spaces and has outstanding marker-blind")
+
+
 if __name__ == "__main__":
     check_drop_and_concat()
     check_gate()
@@ -1008,4 +1093,5 @@ if __name__ == "__main__":
     check_skip_lines()
     check_customer_and_null_evidence()
     check_journal_guess()
+    check_keyless_and_supplier()
     print("\nresolve tools tests OK")

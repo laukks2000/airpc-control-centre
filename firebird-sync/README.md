@@ -166,6 +166,12 @@ when UNEXPLAINED is 0, else FAIL (exit code 1):
 | API NULL (legacy import) | `--api-null-ok COL,COL`: these columns are not compared where the API value is NULL |
 | UNEXPLAINED | anything else, e.g. a different value with the same `updatecount`, or a line under an unchanged header |
 
+**A table with `"key": null`** (customer_sdsbankacc, customer_sdstariff, supplier_sdsbankacc, supplier_sdstariff, currency_sdscurrencyrate) is no longer
+skipped: `compare_full` compares the rows of both sides as multisets. `_synced_at`, `_row_hash` and the columns of a carry/api/drop rule are left out;
+each row becomes a tuple and each distinct tuple is counted. It prints the row counts, the rows only in the API and only in the trial, and up to
+5 samples of each side (values cut at 80 characters). PASS: identical. REVIEW (exit code 2): the larger one-sided count is under 1% of the larger
+row count. FAIL: more. `--api-null-ok COL`: an API row with NULL in that column is matched to a trial row equal in every other column.
+
 **`full --allow-verify`:** tables marked `verify` in the map load too, into a scratch `erpRawPath` only (an `erp_raw` path is refused with
 "verify tables load into a scratch folder only; promote after compare_full PASS and after removing the flag"; `full` only). Every verify table
 being loaded is printed. Without the flag nothing changes. To promote a table that passed `compare_full`, remove its `verify` flag from the map

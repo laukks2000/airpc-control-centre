@@ -215,6 +215,71 @@ def api_null_evidence(api, key, c, joined, say):
                                               .select([key, f"t__{c}"]).slice(0, SAMPLES).to_pylist()) if odd.num_rows > vals.null_count else ""))
 
 
+def multiset_rows(t, cols):
+    """The table's rows as tuples of the columns `cols` (a value that cannot be hashed is shown as its repr)."""
+    vals = [t[c].to_pylist() for c in cols]
+    return [tuple(v if v.__hash__ is not None else repr(v) for v in r) for r in zip(*vals, strict=True)]
+
+
+def compare_multiset(name, entry, api, trial, say, null_ok=()):
+    """A table with no key (key: null): the rows of both sides as multisets. _synced_at, _row_hash and the columns of a carry/api/drop
+    rule are left out. --api-null-ok: an API row with NULL in those columns is matched to a trial row equal in all the others. PASS: identical;
+    REVIEW: differ by under 1% of the rows (the larger of the two one-sided counts, of the larger row count); FAIL: more."""
+    rules = {c for c, r in entry["resolve"].items() if r["kind"] in SKIPPED}
+    why = []
+    say(f"{name}: API {api.num_rows:,} rows, trial {trial.num_rows:,} rows (no key: rows compared as multisets)")
+    left = [c for c in api.column_names if c not in trial.column_names and c not in rules and c not in NOT_COMPARED]
+    right = [c for c in trial.column_names if c not in api.column_names and c not in rules and c not in NOT_COMPARED]
+    if left or right:
+        why.append(f"columns only in the API file: {left}; only in the trial: {right}")
+    cols = [c for c in api.column_names if c in trial.column_names and c not in rules and c not in NOT_COMPARED]
+    for c in list(cols):
+        if api.schema.field(c).type != trial.schema.field(c).type:
+            try:
+                trial = trial.set_column(trial.column_names.index(c), c, trial[c].cast(api.schema.field(c).type))
+            except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
+                why.append(f"type of {c}: API {api.schema.field(c).type}, trial {trial.schema.field(c).type}")
+                cols.remove(c)
+    say(f"   {len(cols)} columns compared; left out: {sorted(rules | {c for c in api.column_names + trial.column_names if c in NOT_COMPARED})}")
+    only_a = Counter(multiset_rows(api, cols)) - Counter(multiset_rows(trial, cols))
+    only_t = Counter(multiset_rows(trial, cols)) - Counter(multiset_rows(api, cols))
+    legacy, ok = 0, [i for i, c in enumerate(cols) if c in null_ok]
+    if ok and only_a and only_t:
+        patterns = {}
+        for r in only_a:
+            if p := tuple(i for i in ok if r[i] is None):
+                patterns.setdefault(p, []).append(r)
+        for p, rows in sorted(patterns.items(), key=lambda x: len(x[0])):
+            keep = [i for i in range(len(cols)) if i not in p]
+            proj = {}
+            for r in only_t:
+                proj.setdefault(tuple(r[i] for i in keep), []).append(r)
+            for r in rows:
+                for m in proj.get(tuple(r[i] for i in keep), []):
+                    n = min(only_a[r], only_t[m])
+                    only_a[r] -= n
+                    only_t[m] -= n
+                    legacy += n
+        only_a, only_t = +only_a, +only_t
+    na, nt = sum(only_a.values()), sum(only_t.values())
+    if legacy:
+        say(f"   API NULL (legacy import), {', '.join(sorted(null_ok & set(cols)))}: {legacy:,} API rows matched to a trial row equal in every other column")
+    say(f"   rows only in the API: {na:,}; only in the trial: {nt:,}")
+    for label, extra in (("API", only_a), ("trial", only_t)):
+        if extra:
+            say(f"      only in the {label}, up to {SAMPLES} of {len(extra):,} distinct rows: " + " | ".join(
+                ", ".join(f"{c}={cut(v)}" for c, v in zip(cols, r, strict=True)) + (f" (x{n:,})" if n > 1 else "") for r, n in list(extra.items())[:SAMPLES]))
+    total = max(api.num_rows, trial.num_rows)
+    differ = max(na, nt)
+    pct = 100 * differ / total if total else 0
+    if differ and pct < UNVERIFIABLE_PCT:
+        why.append(f"REVIEW: {differ:,} of {total:,} rows differ ({pct:.2f}% < {UNVERIFIABLE_PCT}%): only in the API {na:,}, only in the trial {nt:,}")
+    elif differ:
+        why.append(f"{differ:,} of {total:,} rows differ ({pct:.2f}%): only in the API {na:,}, only in the trial {nt:,}, UNEXPLAINED")
+    return [{"column": "(rows)", "kind": "multiset", "rows_differ": differ, "unexplained": 0 if not differ or pct < UNVERIFIABLE_PCT else differ,
+             "note": f"only in API {na}, only in trial {nt}, API NULL matched {legacy}"}], why
+
+
 def compare(name, entry, api, trial, say, null_ok=(), parent=None, no_marker=None):
     """Returns (csv rows, reasons it is not a PASS; a reason starting "REVIEW" is not a FAIL). `parent` = classify() of a line table's
     header (None: not known). `no_marker`: edits cannot be proven (default: the entry has marker null and is not a line; run() says it for lines)."""
@@ -390,25 +455,28 @@ def run(a, storage, say=print):
     out, heads = {}, {}
     null_ok = {x.strip() for x in (getattr(a, "api_null_ok", "") or "").split(",") if x.strip()}
     for name in [x.strip() for x in a.tables.split(",") if x.strip()]:
-        if name not in tmap or not tmap[name]["key"]:
-            out[name] = ["not a mapped table with a key"]
-            say(f"{name}: not a mapped table with a key: skipped")
+        if name not in tmap:
+            out[name] = ["not a mapped table"]
+            say(f"{name}: not a mapped table: skipped")
             continue
         api, trial = readonly_io.read_table(storage, a.api, name), readonly_io.read_table(storage, a.trial, name)
         if api is None or trial is None:
             out[name] = [f"no file {a.api if api is None else a.trial}/{name}.parquet"]
             say(f"{name}: {out[name][0]}")
             continue
-        parent = None
-        if tmap[name]["kind"] == "line":  # a line is explained by what happened to its header: read the header files too (read only)
-            h = tmap[name]["parent"]["table"]
-            if h not in heads:
-                ha, ht = readonly_io.read_table(storage, a.api, h), readonly_io.read_table(storage, a.trial, h)
-                ok = ha is not None and ht is not None and tmap[h]["key"] in ha.column_names and tmap[h]["key"] in ht.column_names
-                heads[h] = classify(tmap[h], ha, ht) if ok else None
-            parent = heads[h]
         e = tmap[name]
-        rows, why = compare(name, e, api, trial, say, null_ok, parent, no_marker=tmap[e["parent"]["table"]]["marker"] is None if e["kind"] == "line" else e["marker"] is None)
+        if not e["key"]:  # no key: the rows as multisets (a line without a key is read with its header, there is nothing to join on)
+            rows, why = compare_multiset(name, e, api, trial, say, null_ok)
+        else:
+            parent = None
+            if e["kind"] == "line":  # a line is explained by what happened to its header: read the header files too (read only)
+                h = e["parent"]["table"]
+                if h not in heads:
+                    ha, ht = readonly_io.read_table(storage, a.api, h), readonly_io.read_table(storage, a.trial, h)
+                    ok = ha is not None and ht is not None and tmap[h]["key"] in ha.column_names and tmap[h]["key"] in ht.column_names
+                    heads[h] = classify(tmap[h], ha, ht) if ok else None
+                parent = heads[h]
+            rows, why = compare(name, e, api, trial, say, null_ok, parent, no_marker=tmap[e["parent"]["table"]]["marker"] is None if e["kind"] == "line" else e["marker"] is None)
         path = f"compare_{name}.csv"
         with open(path, "w", newline="") as f:
             w = csv.DictWriter(f, ["column", "kind", "api_type", "trial_type", "rows_differ", "updatecount_changed", "printed", "marker_blind", "unverifiable", "unexplained", "api_null", "trial_null", "note"])
