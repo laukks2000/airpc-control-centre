@@ -157,7 +157,7 @@ def check_verify_rules():
     ec.write_parquet(st, "erp_raw/salesorder_sdsdocdetail.parquet", pa.table({
         "dtlkey": pa.array(range(n), pa.int64()), "amount": pa.array(amount, dec), "taxamt": pa.array(tax, dec),
         "localamount": pa.array(amount, dec), "localtaxamt": pa.array([D(0)] * n, dec), "amountwithtax": pa.array(with_tax, dec)}))
-    geo = ["3.1,101.5", "3.2,101.6", None]
+    geo = ["3.1, 101.5", "3.2, 101.6", None]
     ec.write_parquet(st, "erp_raw/customer_sdsbranch.parquet", pa.table({
         "dtlkey": pa.array([1, 2, 3], pa.int64()), "geocoordinate": pa.array(geo, pa.string())}))
     ec.write_parquet(st, "trial/customer_sdsbranch.parquet", pa.table({  # what `full --keep-dropped` writes: the Firebird-only columns
@@ -172,13 +172,13 @@ def check_verify_rules():
     assert (mine["compared"], mine["matched"], mine["mismatched"], mine["null_mismatch"], mine["rounding_only"]) == (n, n - 3, 1, 1, 1), mine
     assert by[("salesorder_sdsdocdetail", "amount")]["matched"] == 0 and by[("salesorder_sdsdocdetail", "localamount+localtaxamt")]["matched"] == 0
     assert not [k for k in by if k[0] == "customer_sdsbranch"], "a candidate that needs geolat ran without --inputs"
-    assert any("skipped: needs ['geolat', 'geolong']" in s for s in said) and any("stored examples: '3.1,101.5'" in s for s in said)
+    assert any("skipped: needs ['geolat', 'geolong']" in s for s in said) and any("stored examples: '3.1, 101.5'" in s for s in said)
     assert any("dtlkey=7: stored Decimal('1.0000000000')" in s for s in said), "the mismatching key and both values are shown"
     a.inputs = "trial"
     said.clear()
     res = verify_rules.run(a, st, say=said.append)
     by = {(r["table"], r["candidate"]): r for r in res}
-    assert by[("customer_sdsbranch", "map rule")]["matched"] == 3 and by[("customer_sdsbranch", '"lat, long"')]["matched"] == 1  # only the NULL row
+    assert by[("customer_sdsbranch", "map rule")]["matched"] == 3 and by[("customer_sdsbranch", '"lat,long"')]["matched"] == 1  # only the NULL row
     assert any("100%" in s and "geocoordinate" in s for s in said)
     with open(a.csv) as f:
         rows = list(csv.DictReader(f))
@@ -541,7 +541,7 @@ class StubCursor:
 
 def check_geocoordinate():
     e = MAP["customer_sdsbranch"]
-    assert e["resolve"]["geocoordinate"]["derive"] == {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}
+    assert e["resolve"]["geocoordinate"]["derive"] == {"op": "concat", "args": ["geolat", "geolong"], "sep": ", "}
     assert e["drop"] == ["GEOLAT", "GEOLONG", "ROWVER"] and e["hidden"] == {"geolat", "geolong"}, "read for the rule, never written"
     sup = MAP["supplier_sdsbranch"]
     assert sup["drop"] == ["GEOLAT", "GEOLONG", "ROWVER"] and sup["resolve"]["geocoordinate"]["derive"] == e["resolve"]["geocoordinate"]["derive"]
@@ -561,7 +561,7 @@ def check_geocoordinate():
         return detail["C1"]["sdsbranch"]
 
     out = written(MAP)
-    assert [r["geocoordinate"] for r in out] == ["3.1,101.5", "3.2,101.6", None], "concat with a comma; a NULL part gives NULL"
+    assert [r["geocoordinate"] for r in out] == ["3.1, 101.5", "3.2, 101.6", None], "concat with a comma and one space; a NULL part gives NULL"
     assert not {"geolat", "geolong", "rowver"} & {k for r in out for k in r}, "Firebird-only columns are not in the output"
     leak = written(T.custom_map(lambda t: t["customer_sdsbranch"].update(drop=["GEOLAT", "GEOLONG"])))
     assert "rowver" in leak[0], "without the drop, ROWVER would have been written (the test sees it)"
@@ -959,6 +959,15 @@ def check_customer_and_null_evidence():
     smp = said[ev + 2]
     assert smp.index("dockey=4 API 'y' trial 'Y'") < smp.index("dockey=5") < smp.index("dockey=3 API 'x' trial 'x'"), smp
     assert ("'" + "z" * 80 + "'...") in smp and "z" * 81 not in smp
+    # off-mode API-NULL rows: the table's most common API _synced_at is t1 (4 of 5 rows); dockey 2 (API NULL, stamped t2) is the odd one
+    odd = next(s for s in said if "not the table's most common" in s)
+    assert odd.endswith(f"({t1}): 1; trial NULL 1, trial not NULL 0"), odd  # its trial value is NULL too: no samples
+    said = []
+    trial2 = header(["a", "q", "x", "Y", long + "!"], [t1] * 5)
+    why2 = compare_full.compare("t", so, api, trial2, said.append, null_ok={"docno"})[1]
+    assert why2 == why, "the odd-row line changes no verdict"
+    odd = next(s for s in said if "not the table's most common" in s)
+    assert odd.endswith(f"({t1}): 1; trial NULL 0, trial not NULL 1; samples: dockey=2 trial 'q'"), odd
     assert not any("evidence: --api-null-ok" in s for s in go(set())[1]), "only for the columns named in --api-null-ok"
     assert go(set())[0] != why, "(without it the API NULLs are differences, as before)"
     print("customer OK: exact strings kept, lines meet a padded customer, outstanding marker-blind, --api-null-ok evidence printed, verdict unchanged")

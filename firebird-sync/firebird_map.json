@@ -155,7 +155,7 @@
    },
    "marker": null,
    "resolve": {
-    "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}}
+    "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ", "}}
    },
    "drop": ["GEOLAT", "GEOLONG", "ROWVER"],
    "trim_trailing_spaces": false
@@ -780,7 +780,7 @@
    "marker": null,
    "verify": true,
    "resolve": {
-    "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ","}, "verify": true}
+    "geocoordinate": {"derive": {"op": "concat", "args": ["geolat", "geolong"], "sep": ", "}, "verify": true}
    },
    "drop": ["GEOLAT", "GEOLONG", "ROWVER"]
   },

@@ -203,6 +203,16 @@ def api_null_evidence(api, key, c, joined, say):
     if first.num_rows + rest.num_rows:
         say("      samples (differing first): " + "; ".join(f"{key}={r[key]} API {cut(r[c])} trial {cut(r[f't__{c}'])}" for r in (
             *first.select([key, c, f"t__{c}"]).to_pylist(), *rest.select([key, c, f"t__{c}"]).to_pylist())))
+    if "_synced_at" in api.column_names:
+        mode = top_values(api["_synced_at"], 1)  # the table's most common API _synced_at
+        if mode:
+            off = pc.fill_null(pc.not_equal(api["_synced_at"], pa.scalar(mode[0][0], api["_synced_at"].type)), True)
+            odd = joined.filter(pc.and_(a_null, member(joined[key], api.filter(off)[key])))
+            vals = odd[f"t__{c}"]
+            say(f"      API-NULL rows whose _synced_at is not the table's most common ({mode[0][0]}): {odd.num_rows:,}; "
+                f"trial NULL {vals.null_count:,}, trial not NULL {odd.num_rows - vals.null_count:,}"
+                + ("; samples: " + "; ".join(f"{key}={r[key]} trial {cut(r[f't__{c}'])}" for r in odd.filter(pc.invert(pc.is_null(vals)))
+                                              .select([key, f"t__{c}"]).slice(0, SAMPLES).to_pylist()) if odd.num_rows > vals.null_count else ""))
 
 
 def compare(name, entry, api, trial, say, null_ok=(), parent=None, no_marker=None):
