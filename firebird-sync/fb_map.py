@@ -138,6 +138,8 @@ def load_map(path, catalog):
             bad("renames must be {FIREBIRD_NAME: erp_raw_name} and drop a list of FIREBIRD_NAMEs")
         if e.get("date_column") and (e["kind"] == "line" or e["date_column"] not in cols):
             bad("date_column must be a date column of a header table")
+        if not isinstance(e.get("trim_trailing_spaces", True), bool):
+            bad(f"trim_trailing_spaces must be true or false (a JSON boolean, not {e['trim_trailing_spaces']!r})")
         mb = e.get("marker_blind_columns", [])
         if not isinstance(mb, list) or not all(isinstance(c, str) and c in cols for c in mb) or (mb and e["kind"] != "header"):
             bad("marker_blind_columns must be a list of columns of a header table (compare_full explains a change in them that moves no marker)")
@@ -146,7 +148,7 @@ def load_map(path, catalog):
         read = {a for r in res.values() if r["kind"] == "derive" for a in r["derive"]["args"] if a in inputs}
         if e["kind"] == "line" and not any(k in cols for k in ("dtlkey", "autokey")) and any(r["kind"] in ("api", "carry") for r in res.values()):
             bad("api and carry columns of a line table need a line key (dtlkey or autokey) to match the stored lines by")
-        out[name] = {**e, "renames": ren, "drop": drop, "verify": bool(e.get("verify")), "endpoint": endpoint,
+        out[name] = {**e, "trim_trailing_spaces": e.get("trim_trailing_spaces", True), "renames": ren, "drop": drop, "verify": bool(e.get("verify")), "endpoint": endpoint,
                      "erp_columns": cols, "resolve": res, "hidden": frozenset(read),
                      "unwritten": frozenset(c for c, r in res.items() if r["kind"] in UNWRITTEN)}
     for name, e in out.items():  # merge() drops the lines of a changed header from every child table: all must be fed

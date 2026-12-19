@@ -115,8 +115,8 @@ def make_storage(cfg):
 # ---------------------------------------------------------------- types and the row hash
 
 
-def typed_value(v, t, off):
-    """A Firebird value -> the erp_raw type `t` (the same conversion the API rows get, ec.convert)."""
+def typed_value(v, t, off, trim=True):
+    """A Firebird value -> the erp_raw type `t` (the same conversion the API rows get, ec.convert). `trim` = the table's trim_trailing_spaces."""
     if isinstance(v, fb_source.RawBlob) and t == "STRING":
         return base64.b64encode(v).decode("ascii")  # what the API returns for a BLOB: the raw bytes, trailing NUL and all
     if isinstance(v, bytes):
@@ -130,16 +130,16 @@ def typed_value(v, t, off):
         v = u
     elif isinstance(v, dt.date) and t == "STRING":
         v = v.isoformat()
-    elif isinstance(v, str) and t == "STRING":
+    elif isinstance(v, str) and t == "STRING" and trim:
         v = v.rstrip(" ")  # CHAR columns come back padded with spaces; a trailing tab or newline is data (the API keeps it)
     return ec.convert(v, t)
 
 
-def typed_row(raw, cols, off, bad):
+def typed_row(raw, cols, off, bad, trim=True):
     out = {}
     for c in cols:
         try:
-            out[c["name"]] = typed_value(raw.get(c["name"]), c["type"], off)
+            out[c["name"]] = typed_value(raw.get(c["name"]), c["type"], off, trim)
         except OverflowError:
             raise OverflowError(f"{c['name']}: a value does not fit {c['type']}") from None
         except (ValueError, decimal.InvalidOperation, TypeError):
@@ -229,7 +229,7 @@ def resolve_row(t, tname, entry, row, raw, lk, bad):
                 continue
             vals = lk.get((tname, col), {}).get(probe, [])
             if len(vals) == 1:
-                row[col] = typed_value(vals[0], typ, t.off)
+                row[col] = typed_value(vals[0], typ, t.off, entry["trim_trailing_spaces"])
             else:
                 row[col] = None
                 label = f"{col} (lookup: {'no match' if not vals else 'several matches'})"
@@ -249,13 +249,13 @@ def build(t, rows, lines, lk, bad):
         ccols = visible(t.lines[cn], ec.columns_for(lines.get(cn, []), t.line_cols[cn], []))
         pcol = t.lines[cn]["parent"]["column"]
         for r in lines.get(cn, []):
-            row = typed_row(r, ccols, t.off, bad)
+            row = typed_row(r, ccols, t.off, bad, t.lines[cn]["trim_trailing_spaces"])
             resolve_row(t, cs["table"], t.lines[cn], row, r, lk, bad)
             if row.get(pcol) is not None:
                 kids.setdefault((t.norm(row[pcol]), cn), []).append(row)
     headers, fresh, detail = {}, {}, {}
     for r in rows:
-        h = typed_row(r, hcols, t.off, bad)
+        h = typed_row(r, hcols, t.off, bad, t.head["trim_trailing_spaces"])
         resolve_row(t, t.name, t.head, h, r, lk, bad)
         if h.get(t.key) is None:
             bad["(no key)"] = bad.get("(no key)", 0) + 1

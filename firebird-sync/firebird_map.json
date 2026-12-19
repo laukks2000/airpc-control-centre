@@ -5,7 +5,8 @@
    "firebird_table": "GL_ACC",
    "key": "code",
    "kind": "master",
-   "marker": null
+   "marker": null,
+   "trim_trailing_spaces": false
   },
   "agent": {
    "firebird_table": "AGENT",
@@ -63,7 +64,8 @@
    "firebird_table": "ST_BATCH",
    "key": "autokey",
    "kind": "master",
-   "marker": null
+   "marker": null,
+   "trim_trailing_spaces": false
   },
   "cashpurchase": {
    "firebird_table": "PH_CP",

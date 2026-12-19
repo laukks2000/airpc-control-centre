@@ -7,6 +7,7 @@ Run:  uv run python firebird-sync/tests/test_resolve_tools.py      (no Firebird,
 import argparse
 import base64
 import csv
+import json
 import datetime as dt
 import os
 import sys
@@ -744,6 +745,67 @@ def check_lastmodified_proof():
     print("lastmodified OK: the edit proof of a marker table without updatecount (also as a string); same lastmodified stays UNEXPLAINED; lines follow the customer")
 
 
+# ---------------------------------------------------------------- 11. trim_trailing_spaces: a per-table switch for CHAR padding
+def check_trim_trailing_spaces():
+    # the default is today's behaviour: spaces only, tab and newline stay
+    assert fs.typed_value("X  ", "STRING", 0) == "X" and fs.typed_value("t\t", "STRING", 0) == "t\t" and fs.typed_value("n\n ", "STRING", 0) == "n\n"
+    assert fs.typed_value("X ", "STRING", 0, trim=False) == "X " and fs.typed_value("ab  ", "STRING", 0, trim=False) == "ab  "
+
+    def table(tmap):
+        t = fs.Table("salesorder", CAT, tmap, fs.DEFAULTS)
+        rows = [{"dockey": 1, "docno": "X ", "docdesc": "ab  "}]
+        lines = {"sdsdocdetail": [{"dtlkey": 11, "dockey": 1, "itemcode": "I1  "}]}
+        _, heads, _, detail = fs.build(t, rows, lines, {}, {})
+        return heads[1], detail[1]["sdsdocdetail"][0]
+
+    head, line = table(MAP)
+    assert (head["docno"], line["itemcode"]) == ("X", "I1"), "default: trimmed"
+
+    def header_only(t):
+        t["salesorder"]["trim_trailing_spaces"] = False
+
+    head, line = table(T.custom_map(header_only))
+    assert head["docno"] == "X " and head["docdesc"] == "ab  " and line["itemcode"] == "I1", "false on the header: its strings untouched, the line table has its own setting"
+
+    def line_only(t):
+        t["salesorder_sdsdocdetail"]["trim_trailing_spaces"] = False
+
+    head, line = table(T.custom_map(line_only))
+    assert head["docno"] == "X" and line["itemcode"] == "I1  "
+    # the hash sees the difference (a re-load rewrites the rows)
+    assert fs.row_hash({"docno": "X"}, {}) != fs.row_hash({"docno": "X "}, {})
+
+    # only account and batch carry the option
+    assert sorted(n for n, e in MAP.items() if "trim_trailing_spaces" in json.load(open(MAP_PATH))["tables"][n]) == ["account", "batch"]
+    assert {n for n, e in MAP.items() if e["trim_trailing_spaces"] is False} == {"account", "batch"}
+    assert all(e["trim_trailing_spaces"] is True for n, e in MAP.items() if n not in ("account", "batch"))
+
+    # a non-boolean is refused, by load_map and by `--check-map`
+    for bad_value in ("false", 0, None):
+        def bad(t, v=bad_value):
+            t["account"]["trim_trailing_spaces"] = v
+
+        try:
+            T.custom_map(bad)
+        except fb_map.MapError as ex:
+            assert "trim_trailing_spaces must be true or false" in str(ex) and "account" in str(ex), ex
+        else:
+            raise AssertionError(f"trim_trailing_spaces={bad_value!r} must be refused")
+    doc = json.load(open(MAP_PATH))
+    doc["tables"]["account"]["trim_trailing_spaces"] = "false"
+    d = tempfile.mkdtemp()
+    json.dump(doc, open(os.path.join(d, "bad.json"), "w"))
+    json.dump({"firebirdHost": "h", "firebirdDatabase": "d", "readerUser": "r", "storageAccount": "a", "storageContainer": "c",
+               "mapPath": os.path.join(d, "bad.json")}, open(os.path.join(d, "site.json"), "w"))
+    try:
+        fs.main(["--check-map", "--config", os.path.join(d, "site.json")])
+    except (fb_map.MapError, SystemExit) as ex:
+        assert "trim_trailing_spaces must be true or false" in str(ex), ex
+    else:
+        raise AssertionError("--check-map accepted \"false\" as a string")
+    print("trim OK: default trims spaces only; false keeps 'X ' and two spaces on that table (a line table has its own); only account and batch; a non-boolean is refused by --check-map")
+
+
 if __name__ == "__main__":
     check_drop_and_concat()
     check_gate()
@@ -758,4 +820,5 @@ if __name__ == "__main__":
     check_no_marker()
     check_trailing_space_evidence()
     check_lastmodified_proof()
+    check_trim_trailing_spaces()
     print("\nresolve tools tests OK")

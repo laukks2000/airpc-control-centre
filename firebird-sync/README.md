@@ -110,6 +110,10 @@ Per table, `"resolve": {"<erp_raw column>": rule}`; exactly one rule per column:
 `"drop": ["GEOLAT", ...]` (Firebird names). A derive rule may still read it (`"args": ["geolat", "geolong"]`): it is read, used, never written
 and never hashed. `--map-report` does not list a dropped column as an extra.
 
+**CHAR padding:** a table may set `"trim_trailing_spaces": false` (a JSON boolean, default `true`; `--check-map` refuses anything else). `true` strips trailing
+spaces only (never tab or newline). `false` writes every string of that table exactly as Firebird returns it, padding and real trailing spaces included.
+A line table has its own setting. Set to `false` on `account` and `batch` only.
+
 Any rule may add `"verify": true`: it is listed in `--map-report` but does not block a load (unlike the table-level
 `"verify": true`, which does). Seeded, all `verify` (`--check-map` lists each with what it needs): `amountwithtax` → derive `add(amount, taxamt)` in 20 line tables;
 `companyitemcode` (18 line tables), `sdsserialnumber` (11), `unitcost` (stockissue lines), `rate`, `sqty` (itemtemplate lines),
